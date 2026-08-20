@@ -166,10 +166,12 @@ def fetch_defense_daily(etf_code: str, start: str = None, end: str = None,
     return pd.DataFrame()
 
 
-def update_defense(cfg: dict) -> bool:
-    """采集并缓存防守 ETF 日线到 index_min 目录。"""
-    ee = cfg.get("entry_exit", {})
-    code = ee.get("defense", {}).get("etf")
+def update_defense(cfg: dict, etf_code: str = None) -> bool:
+    """采集并缓存防守/红利类 ETF 日线到 index_min 目录(def_<code>.parquet)。
+
+    etf_code 缺省取 entry_exit.defense.etf(红利100); 也可显式传入其它 ETF 代码复用此通道。
+    """
+    code = etf_code or cfg.get("entry_exit", {}).get("defense", {}).get("etf")
     if not code:
         return False
     df = fetch_defense_daily(code)
@@ -182,8 +184,11 @@ def update_defense(cfg: dict) -> bool:
     return True
 
 
-def load_defense(cfg: dict) -> pd.DataFrame:
-    code = cfg.get("entry_exit", {}).get("defense", {}).get("etf")
+def load_defense(cfg: dict, etf_code: str = None) -> pd.DataFrame:
+    """读取防守/红利类 ETF 日线缓存。etf_code 缺省取 entry_exit.defense.etf。"""
+    code = etf_code or cfg.get("entry_exit", {}).get("defense", {}).get("etf")
+    if not code:
+        return pd.DataFrame()
     path = resolve_min_dir(cfg) / f"def_{code}.parquet"
     if not path.exists():
         return pd.DataFrame()

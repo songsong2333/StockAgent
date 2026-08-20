@@ -88,6 +88,58 @@ def test_trend_follow_enters_and_stops_out():
     assert (pd.to_datetime(tr["entry_date"]) <= pd.to_datetime(tr["exit_date"])).all()
 
 
+# ---------- generate_live_signals: src=etf 红利防守信号路径(合成数据, 无网络) ----------
+def test_live_signals_defense_etf_path(tmp_path):
+    """红利100(src=etf)从 ETF 日线缓存(def_<code>.parquet)出日线趋势信号, 不依赖指数武器库。"""
+    min_dir = tmp_path / "index_min"
+    daily_dir = tmp_path / "index_daily"
+    min_dir.mkdir(); daily_dir.mkdir()
+    # 合成 200 个交易日的温和上涨 ETF 日线(红利风格: 低波慢牛), 足以越过 MA60/ER30 warmup
+    n = 200
+    dates = pd.date_range("2025-01-02", periods=n, freq="B")
+    rng = np.random.default_rng(7)
+    close = 1.0 * np.cumprod(1 + 0.0015 + rng.normal(0, 0.002, n))
+    open_ = np.concatenate([[close[0]], close[:-1]])
+    high = np.maximum(open_, close) * 1.002
+    low = np.minimum(open_, close) * 0.998
+    etf_daily = pd.DataFrame({"date": dates, "open": open_, "high": high,
+                              "low": low, "close": close, "volume": np.full(n, 1e6)})
+    etf_daily.to_parquet(min_dir / "def_515180.parquet", index=False)
+
+    cfg = {"paths": {"index_min_dir": str(min_dir), "index_daily_dir": str(daily_dir)},
+           "entry_exit": {**_CFG["entry_exit"], "market": "sh000300", "crash_ma_long": 200,
+                          "portfolio": [
+                              {"symbol": "515180", "name": "红利100", "freq": "daily",
+                               "mode": "trend", "src": "etf", "etf": "515180",
+                               "weight": 0.0, "role": "defense"},
+                          ]}}
+    from strategy.entry_exit import generate_live_signals, signals_to_text
+    signals = generate_live_signals(cfg)
+    assert len(signals) == 1
+    s = signals[0]
+    assert s["board"] == "红利100" and s["role"] == "defense"
+    assert s["action"] in ("进场", "持有", "观望", "刚离场"), f"上涨序列不应无数据: {s}"
+    assert s["close"] > 0
+    if s["action"] == "持有":                      # 持仓中必须能算出移动止损位(回归: in_pos索引错位bug)
+        assert isinstance(s["trail_stop"], float) and s["trail_stop"] > 0
+    text = signals_to_text(signals)
+    assert "红利100" in text
+
+
+def test_live_signals_defense_etf_missing_data():
+    """缓存缺失时降级为'无数据'而不是抛异常(与既有标的行为一致)。"""
+    cfg = {"paths": {"index_min_dir": "/nonexistent_min", "index_daily_dir": "/nonexistent_daily"},
+           "entry_exit": {**_CFG["entry_exit"], "market": "sh000300",
+                          "portfolio": [
+                              {"symbol": "515180", "name": "红利100", "freq": "daily",
+                               "mode": "trend", "src": "etf", "etf": "515180",
+                               "weight": 0.0, "role": "defense"},
+                          ]}}
+    from strategy.entry_exit import generate_live_signals
+    signals = generate_live_signals(cfg)
+    assert len(signals) == 1 and signals[0]["action"] == "无数据"
+
+
 def test_trend_follow_no_entry_without_trend():
     # 纯震荡: ER 低 + 无方向 -> 不应有 A 级进场(或极少)
     ts = []

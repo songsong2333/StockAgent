@@ -92,7 +92,8 @@ entry_exit:
     # 中证500 已剔除: 实测偏震荡/均值回归, 趋势跟踪在其上 whipsaw 亏损(7年-33%)
     - {index: "sz399006", etf: "159915", name: "创业板"}
     - {index: "sh000688", etf: "588870", name: "科创50"}
-  defense: {etf: "515180", name: "红利100"}   # 防守仓位, 成长离场时切入
+  defense: {etf: "515180", name: "红利100"}   # 防守仓位, 成长离场时切入。注: 515180=红利ETF易方达(183亿,规模最大/最活跃),
+                                              #   严格跟踪中证红利指数(000922, 100只高股息成分), 即项目沿用的"红利100"
   market: "sh000300"             # 大盘环境闸门(沪深300)
   # 每日信号组合(纳指重 + 新能源分散; 创业板/科创50 保留监控)。freq: daily=日线武器库, min=60min。
   # 回测依据(2016-2026): 纳指买持16.8%/回撤-36% · 新能源趋势13.2%/-15% · 组合50/50约16%/-13%。
@@ -101,6 +102,9 @@ entry_exit:
     #   MA200防崩后 9.5%/-26%(2000-2026回测), 用约2.7pp年化换回撤减半。
     - {symbol: ".IXIC",    name: "纳指",   freq: "daily", mode: "crash_guard", etf: "159509", weight: 0.5, role: "core"}
     - {symbol: "sz399808", name: "新能源", freq: "daily", mode: "trend",       etf: "516160", weight: 0.5, role: "satellite"}
+    # 红利100防守: 成长离场时的轮动去处(backtest_rotation 已验证)。src=etf→信号源为ETF日线(def_515180缓存, 新浪源)。
+    # weight=0: 动态防守仓(成长信号离场→切入红利), 不参与静态50/50配比, 避免重复计权。
+    - {symbol: "515180",   name: "红利100", freq: "daily", mode: "trend", src: "etf", etf: "515180", weight: 0.0, role: "defense"}
     - {symbol: "sz399006", name: "创业板", freq: "min",   mode: "trend",       etf: "159915", weight: 0.0, role: "watch"}
     - {symbol: "sh000688", name: "科创50", freq: "min",   mode: "trend",       etf: "588870", weight: 0.0, role: "watch"}
   crash_ma_long: 200             # 纳指防崩均线(跌破避险)。实测MA200最优, MA250回撤略低但收益更低

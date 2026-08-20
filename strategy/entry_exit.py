@@ -448,7 +448,8 @@ def _state_from_result(res: dict, atr_mult: float) -> dict:
     action = "持有" if holding else ("刚离场" if just_exited else ("进场" if entry_sig else "观望"))
     trail = None
     if holding:
-        hh = ann.loc[in_pos, "close"].max()
+        # in_pos 以日期为索引, ann 为 RangeIndex: 用 .values 做等长位置布尔掩码, 避免索引错位 AssertionError
+        hh = ann.loc[in_pos.values, "close"].max()
         atr_now = last["atr"] if np.isfinite(last.get("atr", np.nan)) else last["close"] * 0.02
         trail = float(hh - atr_mult * atr_now)
     conv = last.get("hard_gate", last.get("self_trend", False))
@@ -472,9 +473,12 @@ def generate_live_signals(cfg: dict) -> list:
     """实盘组合信号: 读 config.entry_exit.portfolio, 逐标的出信号。
 
     mode=crash_guard: 纳指轻择时防崩(跌破MA_long避险 + 美债倒挂预警)。
-    mode=trend + freq=daily: 日线武器库 v2 趋势; freq=min: 60min v2 趋势。
+    mode=trend + freq=daily: 日线 v2 趋势。数据来源: 缺省读指数武器库(load_arsenal);
+      src=etf 时读 ETF 日线缓存(load_defense, def_<symbol>.parquet, 新浪 fund_etf_hist_sina),
+      供红利100 等以 ETF 本身为信号源的防守标的。
+    freq=min: 60min v2 趋势。
     """
-    from collector.index_min_collector import load_index_min, load_arsenal, load_us_yield
+    from collector.index_min_collector import load_index_min, load_arsenal, load_us_yield, load_defense
     ee = cfg["entry_exit"]
     portfolio = ee.get("portfolio", [])
     if not portfolio:                                   # 兼容旧配置(仅 growth)
@@ -499,7 +503,8 @@ def generate_live_signals(cfg: dict) -> list:
                                            yield_spread=us_yield)
                 st = _crash_state(res)
             elif freq == "daily":
-                df = load_arsenal(cfg, sym)
+                # src=etf: 信号源=ETF日线(红利100防守, def_<code>缓存); 缺省=指数武器库
+                df = load_defense(cfg, sym) if p.get("src") == "etf" else load_arsenal(cfg, sym)
                 if df.empty:
                     raise ValueError("no data")
                 res = backtest_daily_trend(df, df, er_min=ee.get("er_min_daily", 0.30),
@@ -524,7 +529,7 @@ def signals_to_text(signals: list) -> str:
     """实盘信号转可读文本(CLI/推送用)。"""
     icon = {"进场": "🟢 杀入", "持有": "🔵 持有", "观望": "⚪ 观望", "刚离场": "🔴 刚离场",
             "避险": "🛡️ 避险", "无数据": "⚠️ 无数据"}
-    lines = ["📡 组合信号 (纳指轻择时防崩 + 新能源趋势 | 突破+ER+放量+ATR移动止损)"]
+    lines = ["📡 组合信号 (纳指轻择时防崩 + 新能源趋势 + 红利100防守 | 突破+ER+放量+ATR移动止损)"]
     alerts = []
     for s in signals:
         w = f" | 配比{s['weight']:.0%}" if s.get("weight") else ""
@@ -548,7 +553,7 @@ def signals_to_text(signals: list) -> str:
         lines.append(f"{head} — {detail} | {s['as_of']:%m-%d}")
     if alerts:
         lines.append(f"\n🚨 金融危机预警: 美债收益率曲线倒挂中(历史每次衰退前均倒挂), 注意 {', '.join(alerts)} 风险敞口。")
-    lines.append("\n⚠️ 低频确定性思路; 纳指=轻择时(跌破MA200才避险), 进攻板=严格趋势。非投资建议。")
+    lines.append("\n⚠️ 低频确定性思路; 纳指=轻择时(跌破MA200才避险), 进攻板=严格趋势, 红利100=防守(成长离场时的轮动去处)。非投资建议。")
     return "\n".join(lines)
 
 
