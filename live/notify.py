@@ -1,4 +1,4 @@
-"""通知: 企业微信/钉钉 webhook + 邮件(SMTP)。"""
+"""企业微信、钉钉和邮件通知。组合研究的独立通知入口见 live.wechat_push。"""
 from __future__ import annotations
 
 import smtplib

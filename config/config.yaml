@@ -377,6 +377,12 @@ notify:
   smtp_user: ""
   smtp_pass: ""
   email_to: ""                 # 收件人, 逗号分隔
+  # 微信(Server酱): 组合研究的每日加仓/减仓建议走这条, 推到微信服务号。
+  # SendKey 在 https://sct.ftqq.com 申请; 先读环境变量, 再读 config/.notify_env。
+  # ⚠️ 免费版每人每天 5 条, 所以脚本按行情日去重, 同日重复运行不会重复推送。
+  serverchan:
+    enable: true
+    sendkey_env: SERVERCHAN_SENDKEY
 
 # ---------------- 调度 ----------------
 schedule:
