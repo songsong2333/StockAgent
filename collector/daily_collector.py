@@ -8,52 +8,16 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 from typing import List, Optional
 
 import akshare as ak
 import pandas as pd
 from tqdm import tqdm
 
-from common import setup_logger, ensure_dir, to_raw_code, load_config
+from common import setup_logger, to_qlib_code, to_raw_code, resolve_data_path
+from collector.daily_bars import normalize_bars, update_bars
 
 log = setup_logger("collector.daily")
-
-# 东财源中文列 -> 标准英文列
-_EM_COL_MAP = {
-    "日期": "date", "开盘": "open", "收盘": "close", "最高": "high", "最低": "low",
-    "成交量": "volume", "成交额": "amount", "振幅": "amplitude",
-    "涨跌幅": "pct_chg", "涨跌额": "chg", "换手率": "turnover",
-}
-_STANDARD_COLS = ["date", "open", "high", "low", "close", "volume", "amount", "turnover"]
-
-
-def _raw_path(raw_dir: str, qlib_code: str) -> Path:
-    return Path(raw_dir) / f"{qlib_code}.parquet"
-
-
-def _to_sina_symbol(code: str) -> str:
-    """qlib代码/6位代码 -> 新浪源 symbol (sz300308 / sh600000 / bj830799)。"""
-    s = str(code)
-    if s.startswith(("SH", "SZ", "BJ")):
-        return s[0:2].lower() + s[2:]
-    s = s.zfill(6)
-    prefix = {"6": "sh", "0": "sz", "3": "sz", "8": "bj", "4": "bj"}[s[0]]
-    return prefix + s
-
-
-def _normalize(df: pd.DataFrame) -> pd.DataFrame:
-    """统一列名与类型。"""
-    if df is None or df.empty:
-        return pd.DataFrame()
-    df = df.rename(columns=_EM_COL_MAP)  # 英文列映射自身, 中文列转英文
-    df["date"] = pd.to_datetime(df["date"])
-    for c in ("open", "high", "low", "close", "volume", "amount", "turnover"):
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-    keep = [c for c in _STANDARD_COLS if c in df.columns]
-    df = df[keep].sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    return df
 
 
 def fetch_daily(code: str, start: str, end: str, adjust: str = "qfq",
@@ -62,75 +26,36 @@ def fetch_daily(code: str, start: str, end: str, adjust: str = "qfq",
 
     code: qlib 代码 (SZ000001) 或 6位代码。先试新浪源, 失败再试东财源。
     """
-    sina_sym = _to_sina_symbol(code)
-    em_sym = to_raw_code(code) if str(code).startswith(("SH", "SZ", "BJ")) else str(code).zfill(6)
-    adjust = adjust or ""
-
-    # --- 新浪源 (主) ---
-    for attempt in range(1, max_retries + 1):
-        try:
-            df = ak.stock_zh_a_daily(
-                symbol=sina_sym,
-                start_date=start.replace("-", ""), end_date=end.replace("-", ""),
-                adjust=adjust,
-            )
-            df = _normalize(df)
-            if not df.empty:
+    symbol = str(code).strip()
+    if not symbol.startswith(("SH", "SZ", "BJ")):
+        symbol = to_qlib_code(symbol)
+    params = dict(start_date=start.replace("-", ""), end_date=end.replace("-", ""),
+                  adjust=adjust or "")
+    sources = (
+        ("新浪", lambda: ak.stock_zh_a_daily(symbol=symbol.lower(), **params)),
+        ("东财", lambda: ak.stock_zh_a_hist(symbol=to_raw_code(symbol), period="daily", **params)),
+    )
+    for name, fetch in sources:
+        for attempt in range(1, max_retries + 1):
+            try:
+                df = normalize_bars(fetch())
+                if df.empty:
+                    break  # 空结果直接切换数据源
                 time.sleep(sleep)
                 return df
-            break  # 空结果不重试
-        except Exception as e:
-            log.debug(f"{sina_sym}(新浪) 第{attempt}次失败: {e}")
-            time.sleep(sleep * (2 ** attempt))  # 指数退避
-
-    # --- 东财源 (备) ---
-    for attempt in range(1, max_retries + 1):
-        try:
-            df = ak.stock_zh_a_hist(
-                symbol=em_sym, period="daily",
-                start_date=start.replace("-", ""), end_date=end.replace("-", ""),
-                adjust=adjust,
-            )
-            df = _normalize(df)
-            if not df.empty:
-                time.sleep(sleep)
-                return df
-            break
-        except Exception as e:
-            log.debug(f"{em_sym}(东财) 第{attempt}次失败: {e}")
-            time.sleep(sleep * (2 ** attempt))
-
-    log.warning(f"{code} 采集失败(新浪+东财 各{max_retries}次)")
+            except Exception as e:
+                log.debug(f"{symbol}({name}) 第{attempt}次失败: {e}")
+                time.sleep(sleep * 2 ** attempt)
+    log.warning(f"{code} 采集失败(新浪+东财)")
     return pd.DataFrame()
 
 
 def update_one(qlib_code: str, raw_dir: str, start: str, end: str,
                adjust: str, max_retries: int, sleep: float) -> bool:
     """增量更新单只股票: 读取已有 parquet, 仅拉取最后日期之后的新数据。"""
-    path = _raw_path(raw_dir, qlib_code)
-    if path.exists():
-        try:
-            old = pd.read_parquet(path)
-            last_date = old["date"].max().strftime("%Y-%m-%d")
-            # 已是最新则跳过
-            if last_date >= end:
-                return True
-            fetch_start = (pd.Timestamp(last_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-        except Exception:
-            old = pd.DataFrame()
-            fetch_start = start
-    else:
-        old = pd.DataFrame()
-        fetch_start = start
-
-    new = fetch_daily(qlib_code, fetch_start, end, adjust, max_retries, sleep)
-    if new.empty and old.empty:
-        return False
-    combined = pd.concat([old, new], ignore_index=True) if not new.empty else old
-    combined = combined.sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    ensure_dir(raw_dir)
-    combined.to_parquet(path, index=False)
-    return True
+    path = resolve_data_path(raw_dir) / f"{qlib_code}.parquet"
+    return update_bars(path, start, end, lambda since: fetch_daily(
+        qlib_code, since, end, adjust, max_retries, sleep))
 
 
 def update_all(cfg: dict, codes: Optional[List[str]] = None, end: Optional[str] = None) -> int:
@@ -154,10 +79,3 @@ def update_all(cfg: dict, codes: Optional[List[str]] = None, end: Optional[str] 
             log.warning(f"{code} 更新异常: {e}")
     log.info(f"采集完成: {ok}/{len(codes)} 只成功")
     return ok
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    # 单只测试
-    update_one("SZ000001", cfg["paths"]["raw_dir"], "2024-01-01", "2024-06-01",
-               "qfq", 3, 0.3)

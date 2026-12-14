@@ -1,0 +1,99 @@
+{
+  "asof": "2026-10-12 10:35",
+  "mode": "normal",
+  "ledger_status": {
+    "status": "verified",
+    "coverage_through": "2026-10-12 10:00"
+  },
+  "buys": {
+    "orders": [
+      {
+        "code": "513110",
+        "name": "纳指ETF",
+        "price": 2.5,
+        "target_price": 2.4,
+        "shares": 300,
+        "base_shares": 200,
+        "base_amount": 500.0,
+        "add_shares": 100,
+        "add_amount": 240.0,
+        "add_budget_cny": 250.0,
+        "gap_pct": -0.04,
+        "tier2_price": 2.3,
+        "tier2_shares": 100,
+        "fair": 2.2,
+        "target_premium": 0.09,
+        "premium_z": 0.0,
+        "paused_reason": "",
+        "reason": "",
+        "fillable": false
+      }
+    ],
+    "chosen": {
+      "code": "513110",
+      "name": "纳指ETF"
+    },
+    "picks": [
+      {
+        "code": "513110",
+        "name": "纳指ETF",
+        "premium": 0.1
+      }
+    ],
+    "trend": {
+      "score": 0.3,
+      "components": {
+        "z_ma50": 0.5
+      }
+    },
+    "strategy_cap_cny": 500000,
+    "strategy_market_value_cny": 1000,
+    "spent_today": 0,
+    "budget_total": 750
+  },
+  "dca": {
+    "enabled": true,
+    "total_amount": 750
+  },
+  "lead": {
+    "by_sym": {
+      "NQ": {
+        "price": 30000,
+        "pct": 0.01
+      }
+    },
+    "nq_lead": 0.01
+  },
+  "sells": {
+    "positions": []
+  },
+  "risks": [
+    "请注意溢价收缩风险"
+  ],
+  "notes": [
+    "数据失效测试提示"
+  ],
+  "snapshot": {
+    "factors": {
+      "a": {
+        "score": 0.3,
+        "label": "测试因子"
+      }
+    },
+    "weights": {
+      "a": 1
+    }
+  },
+  "premium_table": [
+    {
+      "code": "513110",
+      "premium": 0.1
+    }
+  ],
+  "trend": [
+    {
+      "code": "513110",
+      "action": "观望"
+    }
+  ]
+}

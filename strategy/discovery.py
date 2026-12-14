@@ -12,65 +12,59 @@
 """
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 import pandas as pd
 from scipy import stats as sstats
 from scipy.cluster import hierarchy
 from scipy.spatial.distance import squareform
 
-from common import setup_logger, load_config
+from common import setup_logger
 
 log = setup_logger("strategy.discovery")
 
 
 # ============== 两两相关 + 显著性 + FDR ==============
-def corr_pvalue(r: float, n: int) -> float:
-    """Pearson 相关系数 → 双侧 p 值(n 为样本量)。"""
-    if n <= 2 or abs(r) >= 1:
-        return 0.0 if abs(r) >= 1 else np.nan
-    t = r * np.sqrt((n - 2) / max(1e-12, 1 - r * r))
-    return float(2 * sstats.t.sf(abs(t), df=n - 2))
+def corr_pvalue(r: float | np.ndarray, n: int | np.ndarray) -> float | np.ndarray:
+    """按每对序列的样本量计算双侧 p 值，支持标量和数组。"""
+    r, n = np.broadcast_arrays(r, n)
+    p = np.full(r.shape, np.nan)
+    p[np.abs(r) >= 1] = 0.0
+    valid = (n > 2) & (np.abs(r) < 1)
+    df = n[valid] - 2
+    r = r[valid]
+    t = r * np.sqrt(df / np.maximum(1e-12, 1 - r * r))
+    p[valid] = 2 * sstats.t.sf(np.abs(t), df=df)
+    return p.item() if p.ndim == 0 else p
 
 
 def pairwise_corr(ret_panel: pd.DataFrame, method: str = "pearson") -> dict:
     """全宇宙两两相关矩阵 + p 值矩阵 + BH-FDR q 值矩阵。
 
-    返回 {corr, p, q, n}: 均为方阵 DataFrame(id×id)。
+    corr、p、q 为对称方阵，n 为至少有一列非空的行数。
     """
     corr = ret_panel.corr(method=method)
     ids = list(corr.columns)
-    n = int(ret_panel.dropna(how="all").shape[0])
-    p = pd.DataFrame(np.nan, index=ids, columns=ids)
-    for i, a in enumerate(ids):
-        for b in ids[i + 1:]:
-            r = corr.loc[a, b]
-            if pd.isna(r):
-                continue
-            # 有效样本 = 两列同非空的行数
-            nn = ret_panel[[a, b]].dropna().shape[0]
-            pv = corr_pvalue(r, nn)
-            p.loc[a, b] = pv
-            p.loc[b, a] = pv
-    # BH-FDR(仅上三角的 N*(N-1)/2 个独立检验)
+    # 两列非空标记的内积即共同样本量。只检验上三角，避免重复校正。
+    present = ret_panel.notna().to_numpy(dtype=np.int64)
+    n = int(present.any(axis=1).sum())
+    counts = present.T @ present
+    i, j = np.triu_indices(len(ids), k=1)
+    p = corr_pvalue(corr.to_numpy()[i, j], counts[i, j])
+    q = p.copy()
+    valid = ~np.isnan(p)
     try:
         from statsmodels.stats.multitest import multipletests
-        upper = p.where(np.triu(np.ones(p.shape, dtype=bool), k=1))
-        flat = upper.stack().dropna().values
-        if len(flat):
-            _, qflat, _, _ = multipletests(flat, method="fdr_bh")
-            q = pd.DataFrame(np.nan, index=ids, columns=ids)
-            idx = upper.stack().dropna().index
-            for (a, b), qv in zip(idx, qflat):
-                q.loc[a, b] = qv
-                q.loc[b, a] = qv
-        else:
-            q = p.copy()
+        if valid.any():
+            q[valid] = multipletests(p[valid], method="fdr_bh")[1]
     except Exception as e:
         log.warning(f"FDR 校正失败(退化为裸 p): {e}")
-        q = p.copy()
-    return {"corr": corr, "p": p, "q": q, "n": n}
+
+    def symmetric(values):
+        matrix = np.full(corr.shape, np.nan)
+        matrix[i, j] = matrix[j, i] = values
+        return pd.DataFrame(matrix, index=ids, columns=ids)
+
+    return {"corr": corr, "p": symmetric(p), "q": symmetric(q), "n": n}
 
 
 # ============== Lead-lag(谁领先谁) ==============
@@ -144,13 +138,11 @@ def lead_lag_graph(lag_result: dict, meta: dict, names: dict,
 
 
 # ============== 聚类 ==============
-def cluster_series(ret_panel: pd.DataFrame, names: Optional[dict] = None,
-                   method: str = "correlation", n_clusters: int = 0) -> dict:
+def cluster_series(ret_panel: pd.DataFrame, n_clusters: int = 0) -> dict:
     """层次聚类(基于收益率相关距离)。返回 {linkage, labels, order}。
 
     linkage 供 plotly dendrogram; labels 每 id 的簇号; order 为叶子顺序(供 heatmap 排序)。
     """
-    names = names or {}
     panel = ret_panel.dropna(thresh=int(len(ret_panel) * 0.5), axis=1).dropna()
     if panel.shape[1] < 2:
         return {"linkage": None, "labels": {}, "order": list(panel.columns)}
@@ -233,18 +225,3 @@ def discover(target: str, ret_panel: pd.DataFrame, meta: dict, names: dict,
                     "leads_target=True 提示该序列统计上先于 target 变动(预测先后, 非因果)。"
                     "相关用月频收益率。") % fdr_alpha,
     }
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    from collector.store import universe_panel, ids_of_kind
-    panel, names, meta = universe_panel(cfg)
-    price_ids = [c for c in panel.columns if meta.get(c, {}).get("kind") == "price"]
-    ret = panel[price_ids].pct_change().dropna(how="all")
-    # 港股 09988 vs 全宇宙: 谁最跟随/谁领先它
-    res = discover("09988", ret, meta, names)
-    if "error" in res:
-        print(res["error"])
-    else:
-        print(res["warning"])
-        print(res["table"].head(8).to_string(index=False))

@@ -11,55 +11,23 @@ from typing import List, Optional, Tuple, Union
 
 import akshare as ak
 import pandas as pd
-import yaml
 from tqdm import tqdm
 
-from common import setup_logger, ensure_dir, load_config, PROJECT_ROOT
+from common import setup_logger, load_config, resolve_data_path
+from collector.daily_bars import normalize_bars, update_bars
 
 log = setup_logger("collector.etf")
 
-# 标的池中"含可交易/指数序列的 list 组"——pool_codes/load_etf_pool/update_all 统一遍历,
-# 新增组(如 seasonal)只需在此加一项, 三处自动覆盖。
 _POOL_GROUPS = ("broad", "sector", "seasonal")
-
-# 东财 fund_etf_hist_em 中文列 -> 标准英文(与 daily_collector 对齐)
-_EM_COL_MAP = {
-    "日期": "date", "开盘": "open", "收盘": "close", "最高": "high", "最低": "low",
-    "成交量": "volume", "成交额": "amount", "振幅": "amplitude",
-    "涨跌幅": "pct_chg", "涨跌额": "chg", "换手率": "turnover",
-}
-_STANDARD_COLS = ["date", "open", "high", "low", "close", "volume", "amount", "turnover"]
-
-
-def _etf_path(etf_dir: Union[str, Path], code: str) -> Path:
-    """code 为原始6位字符串, 直接作文件名。"""
-    return Path(etf_dir) / f"{code}.parquet"
-
-
-def _normalize(df: pd.DataFrame) -> pd.DataFrame:
-    """统一列名与类型(与 daily_collector._normalize 同逻辑)。"""
-    if df is None or df.empty:
-        return pd.DataFrame()
-    df = df.rename(columns=_EM_COL_MAP)
-    df["date"] = pd.to_datetime(df["date"])
-    for c in ("open", "high", "low", "close", "volume", "amount", "turnover"):
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-    keep = [c for c in _STANDARD_COLS if c in df.columns]
-    df = df[keep].sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    return df
 
 
 def _fetch_sina_index(index_code: str, start: str, end: str,
                       max_retries: int = 3, sleep: float = 0.3) -> pd.DataFrame:
-    """新浪指数源(稳定, 不限流): ak.stock_zh_index_daily。宽基ETF对应指数的代理采集。
-
-    宽基指数与对应ETF走势>0.99相关, 趋势/动量信号通用; 返回的是指数点位(非ETF元价)。
-    """
+    """用新浪指数日线作为 ETF 代理，返回指数点位。"""
     for attempt in range(1, max_retries + 1):
         try:
             df = ak.stock_zh_index_daily(symbol=index_code)
-            df = _normalize(df)
+            df = normalize_bars(df)
             if not df.empty:
                 df = df[(df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))]
                 time.sleep(sleep)
@@ -76,7 +44,7 @@ def fetch_etf(code: str, start: str, end: str, adjust: str = "qfq",
               index_code: Optional[str] = None) -> pd.DataFrame:
     """拉取单只 ETF/指数日线, 返回标准化 DataFrame。code: 原始6位(如 510300)。
 
-    数据源优先级: 有 index_code 时用新浪指数源(稳定不限流, 代理宽基ETF); 否则东财
+    数据源优先级: 有 index_code 时用新浪指数源; 否则东财
     fund_etf_hist_em(黄金/行业, 易限流)。新浪失败时回退东财。
     """
     code = str(code).strip().zfill(6)
@@ -94,7 +62,7 @@ def fetch_etf(code: str, start: str, end: str, adjust: str = "qfq",
                 start_date=start.replace("-", ""), end_date=end.replace("-", ""),
                 adjust=adjust,
             )
-            df = _normalize(df)
+            df = normalize_bars(df)
             if not df.empty:
                 time.sleep(sleep)
                 return df
@@ -115,61 +83,32 @@ def update_one(code: str, etf_dir: Union[str, Path], start: str, end: str,
                index_code: Optional[str] = None) -> bool:
     """增量更新单只 ETF: 读取已有 parquet, 仅拉最后日期之后的新数据。"""
     code = str(code).strip().zfill(6)
-    path = _etf_path(etf_dir, code)
-    if path.exists():
-        try:
-            old = pd.read_parquet(path)
-            last_date = pd.to_datetime(old["date"]).max().strftime("%Y-%m-%d")
-            if last_date >= end:
-                return True
-            fetch_start = (pd.Timestamp(last_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-        except Exception:
-            old = pd.DataFrame()
-            fetch_start = start
-    else:
-        old = pd.DataFrame()
-        fetch_start = start
+    path = resolve_data_path(etf_dir) / f"{code}.parquet"
+    return update_bars(path, start, end, lambda since: fetch_etf(
+        code, since, end, adjust, max_retries, sleep, index_code=index_code))
 
-    new = fetch_etf(code, fetch_start, end, adjust, max_retries, sleep, index_code=index_code)
-    if new.empty and old.empty:
-        return False
-    combined = pd.concat([old, new], ignore_index=True) if not new.empty else old
-    combined = combined.sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    ensure_dir(etf_dir)
-    combined.to_parquet(path, index=False)
-    return True
+
+def _pool_items(pool: dict):
+    for group in _POOL_GROUPS:
+        yield from pool.get(group) or []
 
 
 def load_etf_pool(cfg: dict) -> dict:
-    """读 config/etf_pool.yaml → {benchmark_etf, broad:[{code,name,...}], sector:[...]}。"""
-    pool_file = cfg.get("etf", {}).get("pool_file", "config/etf_pool.yaml")
-    p = Path(pool_file)
-    p = p if p.is_absolute() else PROJECT_ROOT / p
-    if not p.exists():
-        raise FileNotFoundError(f"ETF 池不存在: {p}")
-    with open(p, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-    # 规范化 code 为 6 位字符串
-    for grp in _POOL_GROUPS:
-        for it in data.get(grp, []) or []:
-            it["code"] = str(it["code"]).strip().zfill(6)
-    return data
+    """加载 ETF 标的池，统一各组代码格式。"""
+    path = resolve_data_path(cfg.get("etf", {}).get("pool_file", "config/etf_pool.yaml"))
+    if not path.exists():
+        raise FileNotFoundError(f"ETF 池不存在: {path}")
+    pool = load_config(path)
+    for item in _pool_items(pool):
+        item["code"] = str(item["code"]).strip().zfill(6)
+    return pool
 
 
-def pool_codes(cfg: dict) -> List[str]:
-    """标的池全部代码(benchmark + 各 list 组), 去重保序。"""
-    pool = load_etf_pool(cfg)
-    codes: List[str] = []
-    seen = set()
-    seq = [pool.get("benchmark_etf")]
-    for grp in _POOL_GROUPS:
-        seq += [it["code"] for it in pool.get(grp, []) or []]
-    for c in seq:
-        c = str(c).strip().zfill(6)
-        if c and c not in seen:
-            codes.append(c)
-            seen.add(c)
-    return codes
+def _pool_codes(pool: dict) -> List[str]:
+    benchmark = str(pool.get("benchmark_etf") or "").strip()
+    codes = [benchmark.zfill(6)] if benchmark else []
+    codes.extend(item["code"] for item in _pool_items(pool))
+    return list(dict.fromkeys(codes))
 
 
 def update_all(cfg: dict, codes: Optional[List[str]] = None,
@@ -177,21 +116,14 @@ def update_all(cfg: dict, codes: Optional[List[str]] = None,
     """批量增量更新所有 ETF。返回 (成功数, 失败代码列表)。"""
     cc = cfg["collector"]
     etf_dir = cfg["paths"].get("etf_dir", "data/etf")
-    if not Path(etf_dir).is_absolute():
-        etf_dir = PROJECT_ROOT / etf_dir
     start = cc["start_date"]
     end = end or pd.Timestamp.now().strftime("%Y-%m-%d")
     adjust = cc.get("adjust", "qfq")
 
-    if codes is None:
-        codes = pool_codes(cfg)
-    # 从标的池建 code→index 映射(有映射的走新浪指数源, 避开东财限流)
     pool = load_etf_pool(cfg)
-    idx_map = {}
-    for grp in _POOL_GROUPS:
-        for it in pool.get(grp, []) or []:
-            if it.get("index"):
-                idx_map[str(it["code"]).strip().zfill(6)] = it["index"]
+    if codes is None:
+        codes = _pool_codes(pool)
+    idx_map = {item["code"]: item["index"] for item in _pool_items(pool) if item.get("index")}
 
     ok, failed = 0, []
     for code in tqdm(codes, desc="采集ETF"):
@@ -208,10 +140,3 @@ def update_all(cfg: dict, codes: Optional[List[str]] = None,
         time.sleep(cc.get("request_sleep", 0.8))  # 每只间隔, 避免连续请求触发东财限流
     log.info(f"ETF 采集完成: {ok}/{len(codes)} 成功, 失败 {failed}")
     return ok, failed
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    # 单只测试
-    df = fetch_etf("510300", "2024-01-01", "2024-06-01")
-    print(df.tail() if not df.empty else "空")

@@ -1,0 +1,4 @@
+interface:
+  display_name: "组合研究与每日金融学习"
+  short_description: "复盘价值与波段组合，检索研报新闻，追踪股价、RSI 和假设验证进度"
+  default_prompt: "使用 $stock-research 查看今天的组合复盘、研报与新闻，说明 RSI、证据变化和需要验证的假设。"

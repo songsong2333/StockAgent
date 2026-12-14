@@ -4,21 +4,17 @@
   - 趋势择时 (宽基+避险池): 双均线 + 防抖(连续确认/带宽过滤/状态保持), 均线上持有、下穿空仓。
   - 动量轮动: 宽基池纯轮动; 行业池叠大盘择时开关(基准ETF均线下空仓避险) + 短线动量加权。
 
-ETF 不走 qlib, 全程原始6位代码, 数据在 data/etf/。与 strategy.rotation 解耦,
-仅风格对齐(信号返回 dict + signal_to_markdown; 回测返回含 curve/dates/daily_ret 的 dict,
-App 用 metrics_from_returns 缩仓)。回测主循环严格"t-1 收盘信号 → t 日成交", 避未来函数。
+使用六位 ETF 代码，从 data/etf/ 读取行情。回测以昨日收盘信号决定今日交易。
 """
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
 
-from common import setup_logger, load_config, PROJECT_ROOT
-
-log = setup_logger("strategy.etf")
+from common import load_config, PROJECT_ROOT
 
 
 # ============== 数据加载 ==============
@@ -54,7 +50,7 @@ def load_etf_panel(cfg: dict, pool: str = "broad"):
         df["date"] = pd.to_datetime(df["date"])
         s = df.set_index("date").sort_index()
         closes[c] = s["close"].astype(float)
-        opens[c] = s["open"].astype(float) if "open" in s.columns else s["close"].astype(float)
+        opens[c] = s["open"].astype(float) if "open" in s.columns else closes[c]
     close = pd.DataFrame(closes).sort_index().dropna(how="all")
     open_px = pd.DataFrame(opens).sort_index().reindex(index=close.index, columns=close.columns)
     ret = close.pct_change()
@@ -73,24 +69,15 @@ def _debounce(raw: pd.Series, confirm_days: int, band_filter: float,
     - bear_trigger: raw 连续 N 日为0 且带宽足够 → 退出多头
     - 中间状态保持(状态机), 避免均线缠绕区反复打脸
     """
-    bull_trig = (raw.rolling(confirm_days).sum() == confirm_days)
-    bear_trig = (raw.rolling(confirm_days).sum() == 0)
+    count = raw.rolling(confirm_days).sum()
     band = (ma_short_s - ma_long_s).abs() / ma_long_s.replace(0, np.nan)
     clear = band >= band_filter
-    bull_trig = bull_trig & clear
-    bear_trig = bear_trig & clear
-    hold = pd.Series(0, index=raw.index, dtype=int)
-    state = 0
-    v_bull, v_bear, v_malong = bull_trig.values, bear_trig.values, ma_long_s.values
-    for i in range(len(raw)):
-        if pd.isna(v_malong[i]):          # 长均线未就绪 → 空仓
-            state = 0
-        elif v_bull[i]:
-            state = 1
-        elif v_bear[i]:
-            state = 0
-        hold.iloc[i] = state
-    return hold
+    # 只标记确认日，其他日期沿用最近的状态。长均线缺失时强制重置为空仓。
+    hold = pd.Series(np.nan, index=raw.index)
+    hold[(count == 0) & clear] = 0
+    hold[(count == confirm_days) & clear] = 1
+    hold[ma_long_s.isna()] = 0
+    return hold.ffill().fillna(0).astype(int)
 
 
 # ============== 指标 ==============
@@ -208,6 +195,27 @@ def _equity(holdings: dict, cash: float, close_row: pd.Series) -> float:
                       if c in close_row and not pd.isna(close_row[c]))
 
 
+def _run_backtest(close: pd.DataFrame, open_px: pd.DataFrame, bench: pd.Series,
+                  freq: int, capital: float, costs: tuple,
+                  target_at: Callable[[pd.Timestamp], list]) -> dict:
+    """每隔 freq 日按前一交易日的目标和收盘权益调仓，逐日记录收盘权益。"""
+    commission_rate, min_commission, trade_unit, deal_price = costs
+    deal = open_px.reindex(close.index) if deal_price == "open" else close
+    dates = close.index.tolist()
+    holdings, cash = {}, float(capital)
+    equity_curve, trade_log = [], []
+    for i in range(1, len(dates)):
+        today = dates[i]
+        if i % freq == 0:
+            target = target_at(dates[i - 1])
+            prev_equity = equity_curve[-1] if equity_curve else cash
+            holdings, cash = _apply_target(holdings, cash, target, deal.loc[today],
+                                           prev_equity, commission_rate, min_commission,
+                                           trade_unit, today, trade_log)
+        equity_curve.append(_equity(holdings, cash, close.loc[today]))
+    return _summarize(equity_curve, dates[1:], trade_log, bench, capital)
+
+
 # ============== 策略1: 趋势择时回测 ==============
 def backtest_trend(cfg: dict, ma_short: Optional[int] = None, ma_long: Optional[int] = None,
                    confirm_days: Optional[int] = None, band_filter: Optional[float] = None,
@@ -222,43 +230,41 @@ def backtest_trend(cfg: dict, ma_short: Optional[int] = None, ma_long: Optional[
     freq = tc.get("rebalance_freq", 5) if freq is None else freq
     start = start or ec.get("backtest_start", "2019-01-01")
     capital = capital or ec.get("initial_capital", 1_000_000)
-    commission_rate, min_commission, trade_unit, deal_price = _cost_params(cfg)
+    costs = _cost_params(cfg)
 
-    close, open_px, ret, names, bench = load_etf_panel(cfg, pool)
-    codes = list(close.columns)
+    close, open_px, _, _, bench = load_etf_panel(cfg, pool)
     close = close[close.index >= start]
-    open_px = open_px.reindex(close.index)
-    dates = close.index.tolist()
-    if len(dates) < ma_long + 5:
+    if len(close) < ma_long + 5:
         return _empty_result()
 
-    # 预算每只ETF的防抖信号(全序列, 无未来函数)
+    # 预计算每只 ETF 的防抖信号
     signals = {}
-    for c in codes:
+    for c in close.columns:
         ma_s = close[c].rolling(ma_short).mean()
         ma_l = close[c].rolling(ma_long).mean()
         signals[c] = _debounce((ma_s > ma_l).astype(int), confirm_days, band_filter, ma_s, ma_l)
 
-    holdings, cash = {}, float(capital)
-    equity_curve, dates_out, trade_log = [], [], []
-    deal = open_px if deal_price == "open" else close
+    def target_at(date):
+        return [c for c, signal in signals.items() if signal.at[date] == 1 and pd.notna(close.at[date, c])]
 
-    for i in range(1, len(dates)):
-        d_prev, d_now = dates[i - 1], dates[i]
-        if i % freq == 0:                 # 调仓日: 昨收信号 → 今日成交
-            target = [c for c in codes if signals[c].loc[d_prev] == 1
-                      and not pd.isna(close[c].loc[d_prev])]
-            total_eq = _equity(holdings, cash, close.loc[d_prev])
-            holdings, cash = _apply_target(holdings, cash, target, deal.loc[d_now],
-                                           total_eq, commission_rate, min_commission,
-                                           trade_unit, d_now, trade_log)
-        equity_curve.append(_equity(holdings, cash, close.loc[d_now]))
-        dates_out.append(d_now)
-
-    return _summarize(equity_curve, dates_out, trade_log, bench, capital)
+    return _run_backtest(close, open_px, bench, freq, capital, costs, target_at)
 
 
 # ============== 策略2: 动量轮动回测 ==============
+def _rotation_scores(prices: pd.DataFrame, returns: pd.DataFrame, pool: str,
+                     mom_short: int, mom_long: int):
+    """回测和最新信号共用同一套趋势过滤与动量评分，行业池额外加权短线动量。"""
+    uptrend = prices.rolling(20).mean() > prices.rolling(60).mean()
+    mom_l = prices / prices.shift(mom_long) - 1
+    mom_s = prices / prices.shift(mom_short) - 1
+    vol60 = returns.rolling(60).std()
+    score = mom_l / vol60
+    if pool == "sector":
+        z = mom_s.sub(mom_s.mean(axis=1), axis=0).div(mom_s.std(axis=1).replace(0, np.nan), axis=0)
+        score = 0.6 * score + 0.4 * z
+    return score, uptrend, vol60, mom_l, mom_s
+
+
 def backtest_rotation(cfg: dict, pool: str = "broad", topn: Optional[int] = None,
                       mom_short: Optional[int] = None, mom_long: Optional[int] = None,
                       market_timing: Optional[bool] = None, bench_ma: Optional[int] = None,
@@ -283,31 +289,17 @@ def backtest_rotation(cfg: dict, pool: str = "broad", topn: Optional[int] = None
         market_timing = rc.get("sector_market_timing", True) if pool == "sector" else False
     start = start or ec.get("backtest_start", "2019-01-01")
     capital = capital or ec.get("initial_capital", 1_000_000)
-    commission_rate, min_commission, trade_unit, deal_price = _cost_params(cfg)
+    costs = _cost_params(cfg)
     bench_code = str(ec.get("benchmark_etf", "510300")).strip().zfill(6)
 
-    close, open_px, ret, names, bench = load_etf_panel(cfg, pool)
+    close, open_px, ret, _, bench = load_etf_panel(cfg, pool)
     codes = [c for c in close.columns if c != bench_code]
     close = close[close.index >= start]
-    open_px = open_px.reindex(close.index)
-    ret = ret.reindex(close.index)
-    dates = close.index.tolist()
-    if len(dates) < max(mom_long, bench_ma) + 5 or not codes:
+    if len(close) < max(mom_long, bench_ma) + 5 or not codes:
         return _empty_result()
 
-    # 评分面板(向量化)
-    ma20 = close[codes].rolling(20).mean()
-    ma60 = close[codes].rolling(60).mean()
-    uptrend = ma20 > ma60
-    mom_l = close[codes] / close[codes].shift(mom_long) - 1
-    mom_s = close[codes] / close[codes].shift(mom_short) - 1
-    vol60 = ret[codes].rolling(60).std()
-    base = mom_l / vol60
-    if pool == "sector":                  # 行业加短线动量横截面zscore
-        z = mom_s.sub(mom_s.mean(axis=1), axis=0).div(mom_s.std(axis=1).replace(0, np.nan), axis=0)
-        score = 0.6 * base + 0.4 * z
-    else:
-        score = base
+    score, uptrend, vol60, _, _ = _rotation_scores(
+        close[codes], ret.reindex(close.index)[codes], pool, mom_short, mom_long)
 
     # 大盘择时开关(sector + market_timing): 基准ETF双均线防抖
     if pool == "sector" and market_timing and bench_code in close.columns:
@@ -317,29 +309,14 @@ def backtest_rotation(cfg: dict, pool: str = "broad", topn: Optional[int] = None
     else:
         bench_bull = pd.Series(1, index=close.index, dtype=int)   # 恒多头(不择时)
 
-    holdings, cash = {}, float(capital)
-    equity_curve, dates_out, trade_log = [], [], []
-    deal = open_px if deal_price == "open" else close
+    def target_at(date):
+        if bench_bull.at[date] != 1:
+            return []
+        sc = score.loc[date]
+        valid = sc.notna() & uptrend.loc[date] & (vol60.loc[date] > 0)
+        return list(sc[valid].sort_values(ascending=False).index[:topn])
 
-    for i in range(1, len(dates)):
-        d_prev, d_now = dates[i - 1], dates[i]
-        if i % freq == 0:
-            if bench_bull.loc[d_prev] == 1:
-                sc = score.loc[d_prev]
-                up = uptrend.loc[d_prev]
-                v60 = vol60.loc[d_prev]
-                valid = sc.notna() & up.fillna(False) & v60.notna() & (v60 > 0)
-                target = list(sc[valid].sort_values(ascending=False).index[:topn])
-            else:
-                target = []               # 大盘空头 → 空仓避险
-            total_eq = _equity(holdings, cash, close.loc[d_prev])
-            holdings, cash = _apply_target(holdings, cash, target, deal.loc[d_now],
-                                           total_eq, commission_rate, min_commission,
-                                           trade_unit, d_now, trade_log)
-        equity_curve.append(_equity(holdings, cash, close.loc[d_now]))
-        dates_out.append(d_now)
-
-    return _summarize(equity_curve, dates_out, trade_log, bench, capital)
+    return _run_backtest(close, open_px, bench, freq, capital, costs, target_at)
 
 
 # ============== 最新信号 ==============
@@ -502,7 +479,7 @@ def trend_signal(cfg: dict, ma_short: Optional[int] = None, ma_long: Optional[in
     ma_long = tc.get("ma_long", 60) if ma_long is None else ma_long
     confirm_days = tc.get("confirm_days", 2) if confirm_days is None else confirm_days
     band_filter = tc.get("band_filter", 0.005) if band_filter is None else band_filter
-    close, open_px, ret, names, bench = load_etf_panel(cfg, pool)
+    close, _, _, names, _ = load_etf_panel(cfg, pool)
     codes = list(close.columns)
     last = close.index[-1]
     states = _latest_trend_states(close, codes, ma_short, ma_long, confirm_days, band_filter)
@@ -538,20 +515,10 @@ def rotation_signal(cfg: dict, pool: str = "broad", topn: Optional[int] = None,
         market_timing = rc.get("sector_market_timing", True) if pool == "sector" else False
     bench_code = str(ec.get("benchmark_etf", "510300")).strip().zfill(6)
 
-    close, open_px, ret, names, bench = load_etf_panel(cfg, pool)
+    close, _, ret, names, _ = load_etf_panel(cfg, pool)
     codes = [c for c in close.columns if c != bench_code]
     last = close.index[-1]
-    ma20 = close[codes].rolling(20).mean()
-    ma60 = close[codes].rolling(60).mean()
-    mom_l = close[codes] / close[codes].shift(mom_long) - 1
-    mom_s = close[codes] / close[codes].shift(mom_short) - 1
-    vol60 = ret[codes].rolling(60).std()
-    base = mom_l / vol60
-    if pool == "sector":
-        z = mom_s.sub(mom_s.mean(axis=1), axis=0).div(mom_s.std(axis=1).replace(0, np.nan), axis=0)
-        score = 0.6 * base + 0.4 * z
-    else:
-        score = base
+    score, uptrend, _, mom_l, mom_s = _rotation_scores(close[codes], ret[codes], pool, mom_short, mom_long)
 
     # 大盘开关
     market_bull = True
@@ -572,7 +539,7 @@ def rotation_signal(cfg: dict, pool: str = "broad", topn: Optional[int] = None,
                      "close": round(float(close[c].dropna().iloc[-1]), 3),
                      "mom_long": round(float(mom_l[c].iloc[-1]) * 100, 1),
                      "mom_short": round(float(mom_s[c].iloc[-1]) * 100, 1),
-                     "uptrend": bool((ma20[c].iloc[-1] > ma60[c].iloc[-1])),
+                     "uptrend": bool(uptrend[c].iloc[-1]),
                      "score": round(float(score[c].iloc[-1]), 3)})
     df = pd.DataFrame(rows)
     cand = df[df["uptrend"]].sort_values("score", ascending=False) if not df.empty else df
@@ -632,9 +599,6 @@ def backtest_rotation_flow(cfg: dict, topn: Optional[int] = None,
                            freq: Optional[int] = None) -> dict:
     """方向①回测。⚠️ 历史行业资金流/题材热度不可得(akshare 只给当日), 回测只能验证
     动量骨架; flow/heat 增强仅在当前实时信号(rotation_signal_flow)有效。复用 backtest_rotation。"""
-    rc = cfg.get("etf", {}).get("rotation", {})
-    if topn is None: topn = rc.get("sector_topn", 3)
-    if freq is None: freq = rc.get("rebalance_freq", 5)
     return backtest_rotation(cfg, pool="sector", topn=topn, freq=freq, start=start, capital=capital)
 
 
@@ -658,7 +622,7 @@ def multifactor_signal(cfg: dict, pool: str = "sector",
         topn = mf.get("topn", rc.get("sector_topn" if pool == "sector" else "broad_topn", 3))
     if pool == "broad":                      # broad 池无 sector 字段, flow 权重转 mom
         w_mom += w_flow; w_flow = 0.0
-    close, open_px, ret, names, bench = load_etf_panel(cfg, pool)
+    close, _, ret, names, bench = load_etf_panel(cfg, pool)
     bench_code = str(ec.get("benchmark_etf", "510300")).strip().zfill(6)
     codes = [c for c in close.columns if c != bench_code]
     last = close.index[-1]
@@ -713,11 +677,6 @@ def backtest_multifactor(cfg: dict, pool: str = "sector", topn: Optional[int] = 
                          freq: Optional[int] = None) -> dict:
     """方向②回测。trend/mom/rs/vol 历史可算(价格衍生), flow 不可得(权重转 mom)。
     简化: 复用 backtest_rotation 动量骨架验证; 完整多因子评分见 multifactor_signal(当前信号)。"""
-    rc = cfg.get("etf", {}).get("rotation", {})
-    if topn is None:
-        topn = rc.get("sector_topn" if pool == "sector" else "broad_topn", 3)
-    if freq is None:
-        freq = rc.get("rebalance_freq", 5)
     return backtest_rotation(cfg, pool=pool, topn=topn, freq=freq, start=start, capital=capital)
 
 
@@ -763,64 +722,6 @@ def apply_sentiment_cap(signal_dict: dict, timing_dict: dict) -> dict:
     n_keep = max(1, int(len(top) * cap)) if cap > 0 else 0
     signal_dict["top"] = top.head(n_keep).copy()
     return signal_dict
-
-
-# ============== Markdown 输出 ==============
-def signal_to_markdown(sig: dict) -> str:
-    if sig["strategy"] == "trend":
-        return _trend_md(sig)
-    return _rotation_md(sig)
-
-
-def _trend_md(sig: dict) -> str:
-    p = sig["params"]
-    L = [f"# 📈 ETF趋势择时信号 ({sig['date']})\n"]
-    L.append(f"**参数**: 双均线 MA{p['ma_short']}/MA{p['ma_long']}, 连续确认{p['confirm_days']}日, "
-             f"带宽过滤{p['band_filter']*100:.1f}% (防抖, 避免均线缠绕区反复交易)\n")
-    held = sig["top"]
-    if held.empty:
-        L.append("> 当前**无标的处于多头确认状态**, 建议空仓观望(均线之下或缠绕中)。\n")
-    else:
-        L.append("## 本期持有 (防抖后处于多头)")
-        L.append("| 代码 | 名称 | 现价 | MA短 | MA长 | 带宽% |")
-        L.append("|---|---|---|---|---|---|")
-        for _, r in held.iterrows():
-            L.append(f"| {r['code']} | {r['name']} | {r['close']} | {r['ma_short']} | "
-                     f"{r['ma_long']} | {r['band%']} |")
-        L.append(f"\n**等权持有 {len(held)} 只**, 跌破长均线且连续确认后退出。")
-    cand = sig["candidates"]
-    pending = cand[(cand["hold"] == 0) & (cand["raw"] == 1)] if not cand.empty else cand
-    if not pending.empty:
-        L.append("\n## 原始多头但未确认 (均线刚金叉/带宽不足, 等连续确认)")
-        L.append("| 代码 | 名称 | 现价 | 带宽% |")
-        L.append("|---|---|---|---|")
-        for _, r in pending.head(6).iterrows():
-            L.append(f"| {r['code']} | {r['name']} | {r['close']} | {r['band%']} |")
-    return "\n".join(L)
-
-
-def _rotation_md(sig: dict) -> str:
-    pool_name = "宽基+避险" if sig["pool"] == "broad" else "行业/主题"
-    L = [f"# 🔄 ETF动量轮动信号 ({sig['date']}, {pool_name}池)\n"]
-    if sig["pool"] == "sector":
-        if sig["market_bull"]:
-            L.append(f"**大盘择时**: 基准ETF {sig['bench_close']} > MA({sig['bench_ma']}) → "
-                     "✅ 多头, 允许持仓行业ETF\n")
-        else:
-            L.append(f"**大盘择时**: 基准ETF {sig['bench_close']} < MA({sig['bench_ma']}) → "
-                     "⚠️ 空头, **本期空仓避险**\n")
-    top = sig["top"]
-    if top.empty:
-        L.append("> 本期**空仓**(无符合趋势+动量的标的, 或大盘空头)。\n")
-    else:
-        L.append(f"## 本期持有 (动量 top{len(top)}, 已过上升趋势过滤)")
-        L.append("| 代码 | 名称 | 现价 | 长动量% | 短动量% | 评分 |")
-        L.append("|---|---|---|---|---|---|")
-        for _, r in top.iterrows():
-            L.append(f"| {r['code']} | {r['name']} | {r['close']} | {r['mom_long']} | "
-                     f"{r['mom_short']} | {r['score']} |")
-        L.append(f"\n**等权持有 {len(top)} 只**, 下期重新评分, 跌出 topN 或转弱则换出。")
-    return "\n".join(L)
 
 
 if __name__ == "__main__":

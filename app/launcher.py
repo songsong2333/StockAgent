@@ -1,8 +1,4 @@
-"""Mac 应用启动器: 启动 Streamlit 服务并自动打开浏览器。
-
-可被 py2app 打包成原生 .app, 也可直接运行:
-  python app/launcher.py
-"""
+"""用 python app/launcher.py 启动或复用本地 Streamlit 服务，并打开浏览器。"""
 from __future__ import annotations
 
 import os

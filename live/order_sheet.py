@@ -7,30 +7,19 @@
 """
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Optional
-
 import pandas as pd
-
-from common import setup_logger, to_raw_code, load_config
-
-log = setup_logger("live.order_sheet")
 
 
 def get_latest_prices(qlib_codes: list, cfg: dict) -> dict:
     """从 qlib 读取最新收盘价。返回 {qlib_code: price}。"""
-    import qlib
     from qlib.data import D
     from backtest.qlib_runner import init_qlib
     init_qlib(cfg)
     df = D.features(qlib_codes, ["$close"], start_time="2026-06-01")
     if df.empty:
         return {}
-    # 取每只股票最后一根
-    last = df.groupby(level=0).tail(1) if isinstance(df.index, pd.MultiIndex) else df.tail(len(qlib_codes))
     prices = {}
-    idx_level = 0 if not isinstance(df.index, pd.MultiIndex) else (
-        "instrument" if "instrument" in df.index.names else 0)
+    idx_level = "instrument" if "instrument" in df.index.names else 0
     for code in qlib_codes:
         try:
             sub = df.xs(code, level=idx_level) if isinstance(df.index, pd.MultiIndex) else df
@@ -54,12 +43,11 @@ def build_order_sheet(target: pd.DataFrame, current: dict, total_capital: float,
     target = target.set_index("qlib_code")
     holdings = current.get("holdings", {})
     rows = []
-    all_codes = list(set(target.index) | set(holdings.keys()))
+    all_codes = set(target.index) | set(holdings)
 
     for code in all_codes:
         in_target = code in target.index
-        in_hold = code in holdings
-        cur_shares = holdings.get(code, {}).get("shares", 0) if in_hold else 0
+        cur_shares = holdings.get(code, {}).get("shares", 0)
         px = prices.get(code)
         name = target.loc[code, "name"] if in_target else "-"
         raw_code = target.loc[code, "code"] if in_target else code[2:]
@@ -137,16 +125,3 @@ def to_markdown(orders: pd.DataFrame, trade_date: str, capital: float) -> str:
                  "买入后按「止损价」挂保护单; 到「止盈价」分批止盈。卖出单按委托价限价卖出。")
     lines.append("\n⚠️ 仅供参考, 不构成投资建议。实际下单请结合盘口与个人风险偏好。")
     return "\n".join(lines)
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    from live.signal_generator import generate_target_portfolio
-    from live.portfolio_builder import load_current_holdings
-    target = generate_target_portfolio(cfg)
-    codes = target["qlib_code"].tolist()
-    prices = get_latest_prices(codes, cfg)
-    current = load_current_holdings(cfg["live"]["holdings_file"])
-    capital = 1_000_000
-    orders = build_order_sheet(target, current, capital, prices)
-    print(to_markdown(orders, "2026-06-23", capital))

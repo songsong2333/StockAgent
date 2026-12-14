@@ -17,9 +17,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from common import setup_logger, load_config, to_qlib_code, PROJECT_ROOT
-
-log = setup_logger("strategy.rotation")
+from common import load_config, to_qlib_code, PROJECT_ROOT
 
 
 def _universe_file(cfg: dict) -> Path:
@@ -131,7 +129,7 @@ def backtest_rotation(cfg: dict, topn: int = 3, freq: int = 5, mom_win: int = 60
     exposure: 仓位比例(0~1), 用于回撤预算控制(其余持现金)。回撤≈exposure×满仓回撤。
     bias_max: 乖离过滤上限(越低越不追高)。
     """
-    close, ret, names, sectors = load_panel(cfg)
+    close, ret, _, sectors = load_panel(cfg)
     close = close[close.index >= start]
     ret = ret[ret.index >= start]
     stocks = [c for c in close.columns if c != "__bench__"]
@@ -246,20 +244,6 @@ def signal_to_markdown(sig: dict) -> str:
         for _, r in dropped.iterrows():
             why = "乖离过大(追高)" if r["bias_MA20"] > 0.20 else ("破位(下跌)" if not r["uptrend"] else "回踩不够")
             L.append(f"| {r['code']} | {r['name']} | {r['sector']} | {r['mom60']:+.1%} | {r['bias_MA20']:+.1%} | {why} |")
-    return "\n".join(L)
-
-
-def backtest_to_markdown(bt: dict) -> str:
-    L = [f"## 轮动策略回测 (2024-10 至今, 周频, top3 + 大盘择时 + 追高过滤)\n"]
-    L.append("| 指标 | 轮动策略 | 一直持有沪深300 |")
-    L.append("|---|---|---|")
-    L.append(f"| 累计收益 | {bt['cum_ret']:+.1%} | {bt['bench_cum']:+.1%} |")
-    L.append(f"| 最大回撤 | {bt['max_dd']:.1%} | {bt['bench_dd']:.1%} |")
-    L.append(f"| 夏普(年化) | {bt['sharpe']:.2f} | {bt['bench_sharpe']:.2f} |")
-    dd_diff = bt["max_dd"] - bt["bench_dd"]   # 负=策略回撤更大(恶化), 正=更小(改善)
-    dd_word = f"回撤改善 {-dd_diff:.1%}" if dd_diff > 0 else f"回撤恶化 {-dd_diff:.1%}(策略波动更大)"
-    L.append(f"\n超额收益: **{bt['cum_ret']-bt['bench_cum']:+.1%}** | {dd_word}")
-    L.append("\n说明: 大盘跌破MA60时空仓避险; 个股只在'上升趋势+回踩均线+乖离<20%'时入选, 避免裸追高。")
     return "\n".join(L)
 
 

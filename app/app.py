@@ -1,53 +1,36 @@
-"""A股量化交易系统 - Mac 桌面应用 (Streamlit)。
-
-启动:
-  streamlit run app/app.py
-或:
-  python app/launcher.py     # 自动打开浏览器
-
-页面:
-  概览 / 配置 / 数据采集 / 回测 / 信号调仓
-"""
+"""A 股量化交易系统的 Streamlit 页面。运行 streamlit run app/app.py 启动。"""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Optional
 
 # 让 app 能导入项目根目录的模块 (源码模式生效; 打包模式模块已内置, 无害)
-_CODE_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_CODE_ROOT))
+_CODE_ROOT = str(Path(__file__).resolve().parent.parent)
+if _CODE_ROOT not in sys.path:
+    sys.path.insert(0, _CODE_ROOT)
 
 import pandas as pd
-import streamlit as st
 import plotly.graph_objects as go
+import streamlit as st
+import yaml
 
-from common import (
-    load_config, save_config, to_qlib_code, to_raw_code, PROJECT_ROOT,
+from common import PROJECT_ROOT as ROOT, load_config, save_config, to_qlib_code
+from strategy.rotation import (
+    backtest_rotation, metrics_from_returns, rotation_signal, signal_to_markdown,
 )
-from strategy.rotation import metrics_from_returns
-# 数据/配置路径统一指向: 源码模式=项目根, 打包模式=用户数据目录
-ROOT = PROJECT_ROOT
 
 st.set_page_config(page_title="A股量化交易系统", page_icon="📈", layout="wide")
 
 
 # ============== 工具函数 ==============
-def get_cfg() -> dict:
-    return load_config()
-
-
 def count_raw_data(cfg) -> int:
-    d = Path(cfg["paths"]["raw_dir"])
-    if not d.is_absolute():
-        d = ROOT / d
-    return len(list(d.glob("*.parquet"))) if d.exists() else 0
+    raw_dir = ROOT / cfg["paths"]["raw_dir"]
+    return sum(1 for _ in raw_dir.glob("*.parquet"))
 
 
 def qlib_ready(cfg) -> bool:
-    d = Path(cfg["qlib"]["provider_uri"])
-    if not d.is_absolute():
-        d = ROOT / d
-    return (d / "calendars").exists()
+    return (ROOT / cfg["qlib"]["provider_uri"] / "calendars").exists()
 
 
 @st.cache_data(show_spinner=False, ttl=600)
@@ -81,21 +64,6 @@ def _names() -> dict:
     return nm
 
 
-@st.cache_data(show_spinner="建立搜索索引...", ttl=600)
-def _search_index() -> pd.DataFrame:
-    """全A股搜索索引: [code, name, py(拼音首字母)]。供按代码/名称/拼音搜索。"""
-    from pypinyin import lazy_pinyin, Style
-    nm = _names()
-    codes, names, pys = [], [], []
-    for code, name in nm.items():
-        try:
-            py = "".join(lazy_pinyin(str(name), style=Style.FIRST_LETTER, errors="ignore"))
-        except Exception:
-            py = ""
-        codes.append(code); names.append(str(name)); pys.append(py.lower())
-    return pd.DataFrame({"code": codes, "name": names, "py": pys})
-
-
 def _safe_table(df, empty_msg: str = "暂无数据"):
     """安全渲染表格: 空或异常时显示提示, 而不是抛堆栈。"""
     try:
@@ -110,10 +78,9 @@ def _safe_table(df, empty_msg: str = "暂无数据"):
 @st.cache_data(show_spinner=False, ttl=120)
 def _live_closes(codes: list) -> dict:
     """取最新收盘价(新浪源, 盘外/周末也返回最近交易日收盘)。{6位代码: 价格}。失败返回{}。"""
-    import pandas as _pd
     from collector.daily_collector import fetch_daily
-    end = _pd.Timestamp.now().strftime("%Y-%m-%d")
-    start = (_pd.Timestamp.now() - _pd.Timedelta(days=12)).strftime("%Y-%m-%d")
+    end = pd.Timestamp.now().strftime("%Y-%m-%d")
+    start = (pd.Timestamp.now() - pd.Timedelta(days=12)).strftime("%Y-%m-%d")
     out = {}
     for c in codes:
         try:
@@ -138,72 +105,23 @@ def _analyst_info(code: str) -> dict:
     return {
         "rating": r.get("东财评级") or r.get("评级") or "",
         "org": r.get("机构") or "",
-        "date": str(r.get("日期", ""))[:10],
         "eps": float(eps) if pd.notna(eps) else None,
         "pe": float(pe) if pd.notna(pe) else None,
         "implied_price": round(float(eps) * float(pe), 2) if pd.notna(eps) and pd.notna(pe) else None,
-        "n_reports": int(r.get("近一月个股研报数", 0) or 0),
     }
-
-
-def _stock_picker(key: str, exclude: set = None):
-    """搜索添加股票组件。返回 (code, name) 或 None。
-
-    支持按 6位代码 / 中文名 / 拼音首字母 模糊搜索(如 300308 / 中际 / zjxc)。
-    用于把股票加到表格里(不用手敲代码)。任何异常都不抛, 保证页面不崩。
-    """
-    exclude = exclude or set()
-    st.caption("🔍 搜索添加：输代码/名称/拼音(如 300308 / 中际 / zjxc)→下拉选→添加到表格（也可直接在表格里输名称，保存时自动带代码）")
-    try:
-        idx = _search_index()
-    except Exception:
-        idx = pd.DataFrame(columns=["code", "name", "py"])
-    # ⚠️ Streamlit 不允许在 widget 创建后改它的 key; 用"待清除"标记, 在创建前清空
-    clear_flag = f"_clr_pick_{key}"
-    if st.session_state.get(clear_flag):
-        st.session_state[f"kh_{key}"] = ""
-        st.session_state[f"sel_{key}"] = ""
-        st.session_state[clear_flag] = False
-    kw = st.text_input("搜索", key=f"kh_{key}",
-                       placeholder="代码 / 名称 / 拼音", label_visibility="collapsed")
-    if not (kw and kw.strip()):
-        return None
-    k = kw.strip().lower()
-    try:
-        sub = idx[(idx["code"].astype(str).str.startswith(k)) |
-                  (idx["name"].astype(str).str.contains(k, na=False, regex=False)) |
-                  (idx["py"].astype(str).str.contains(k, na=False, regex=False))]
-        sub = sub[~sub["code"].isin(exclude)].head(20)
-    except Exception:
-        sub = pd.DataFrame()
-    if sub.empty:
-        st.caption("无匹配，换个关键词试试（或直接在表格里填名称）")
-        return None
-    opts = [f"{r.code}　{r.name}" for r in sub.itertuples(index=False)]
-    label = f"匹配 {len(sub)} 只" + ("（更多请细化关键词）" if len(sub) >= 20 else "")
-    chosen = st.selectbox(label, options=[""] + opts, key=f"sel_{key}")
-    col1, _ = st.columns([1, 3])
-    if chosen and col1.button("➕ 添加到表格", key=f"add_{key}", type="primary"):
-        code = chosen.split()[0]
-        name = idx.loc[idx["code"] == code, "name"].iloc[0]
-        st.session_state[clear_flag] = True   # 下次运行前清空搜索框
-        return (code, name)
-    return None
 
 
 # ============== 页面: 持仓与推荐 ==============
 def page_holdings():
-    import yaml
     st.title("💼 持仓与推荐")
     st.caption("当前持仓 · 模型推荐 · 调仓缺口 · 操作单(下单价位) · 推送")
-    cfg = get_cfg()
+    cfg = load_config()
     nm = _names()
     holdings_path = ROOT / cfg["live"]["holdings_file"]
     holdings_path.parent.mkdir(parents=True, exist_ok=True)
     if not holdings_path.exists():
         holdings_path.write_text("cash: 0\nholdings: {}\n", encoding="utf-8")
-    from live.portfolio_builder import load_current_holdings, build_rebalance
-    from live.order_sheet import get_latest_prices, build_order_sheet
+    from live.portfolio_builder import load_current_holdings
 
     current = load_current_holdings(cfg["live"]["holdings_file"])
     holdings = current.get("holdings", {}) or {}
@@ -264,16 +182,15 @@ def page_holdings():
                    "想看「模型建议买哪些新票」请去 🧪 自研模型 → 推荐持仓。")
         from live.stock_plan import price_levels
         # 先确保每只持仓有足够日线(price_levels 需 ~260 日历史), 缺的自动补采(新浪源)
-        import pandas as _pd
         from collector.daily_collector import update_one
         raw_dir = ROOT / cfg["paths"]["raw_dir"]
-        ensure_start = (_pd.Timestamp.now() - _pd.DateOffset(years=2)).strftime("%Y-%m-%d")
-        ensure_end = _pd.Timestamp.now().strftime("%Y-%m-%d")
+        ensure_start = (pd.Timestamp.now() - pd.DateOffset(years=2)).strftime("%Y-%m-%d")
+        ensure_end = pd.Timestamp.now().strftime("%Y-%m-%d")
         need = []
         for qc in holdings:
             p = raw_dir / f"{qc}.parquet"
             try:
-                short = (not p.exists()) or (len(_pd.read_parquet(p)) < 260)
+                short = (not p.exists()) or (len(pd.read_parquet(p)) < 260)
             except Exception:
                 short = True
             if short:
@@ -303,7 +220,7 @@ def page_holdings():
             except Exception as e:
                 missing.append(f"{code}: {type(e).__name__}: {e}")
                 continue
-            px = live_px.get(code) or p["last_close"]   # 优先实时价
+            px = p["last_close"]
             mv = shares * px
             total_mv += mv
             pnl = (px / cost - 1) if cost else None
@@ -312,9 +229,9 @@ def page_holdings():
                 ai = _analyst_info(code)
             except Exception:
                 ai = {}
-            sup = p["support"][0] if p["support"] else None
+            sup = p["support"][0]
             res = p["resistance"]
-            rtouch = p.get("resistance_touches", [])
+            rtouch = p["resistance_touches"]
 
             def _lvl(vals, touches, i):
                 """安全取第 i 个价位(带触及次数); 长度不够返回'-'。"""
@@ -380,7 +297,6 @@ def page_holdings():
 
 # ============== 页面: 自选股 ==============
 def page_watchlist():
-    import yaml
     st.title("⭐ 自选股")
     st.caption("你关注的股票池，驱动模型选股/回测/推荐/盯盘。"
                "**表格底部 ＋ 加行**（或选中行删除），代码/名称填一个即可，改完点「💾 保存自选」。"
@@ -438,7 +354,7 @@ def page_overview():
     st.title("📈 A股量化交易系统")
     st.caption("akshare + qlib · 多因子选股 · 信号提醒")
 
-    cfg = get_cfg()
+    cfg = load_config()
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("原始数据股票数", count_raw_data(cfg))
     c2.metric("qlib数据就绪", "✅" if qlib_ready(cfg) else "❌")
@@ -481,7 +397,7 @@ def page_overview():
 # ============== 页面: 配置 ==============
 def page_config():
     st.title("⚙️ 配置")
-    cfg = get_cfg()
+    cfg = load_config()
 
     with st.form("config_form"):
         st.subheader("数据采集")
@@ -559,14 +475,12 @@ def page_config():
             st.success("配置已保存到 config/config.yaml")
 
     with st.expander("查看完整配置 (YAML)"):
-        import yaml
         st.code(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), language="yaml")
 
 
 # ============== 页面: 数据采集 ==============
 def _load_yaml_stocks(path: str) -> list:
     """读 watchlist/sector_leaders 的 stocks/leaders 列表。返回 [{code,name,...}]。"""
-    import yaml
     p = ROOT / path
     if not p.exists():
         return []
@@ -577,8 +491,7 @@ def _load_yaml_stocks(path: str) -> list:
 
 def page_data():
     st.title("🗃️ 数据采集")
-    cfg = get_cfg()
-    nm = _names()
+    cfg = load_config()
 
     wl = _load_yaml_stocks("config/watchlist.yaml")
     ld = _load_yaml_stocks("config/sector_leaders.yaml")
@@ -615,7 +528,6 @@ def page_data():
         from collector.daily_collector import update_one
         from collector.index_collector import update_benchmark_indices
         from collector.dump_to_qlib import dump
-        import time as _t
         end = pd.Timestamp.now().strftime("%Y-%m-%d")
         if years:
             start = (pd.Timestamp.now() - pd.DateOffset(years=int(years))).strftime("%Y-%m-%d")
@@ -627,8 +539,7 @@ def page_data():
         ok = 0
         # 基准
         update_benchmark_indices(cfg["paths"]["raw_dir"], start, end, [bench])
-        all_codes = pick
-        for i, c in enumerate(all_codes):
+        for i, c in enumerate(pick):
             try:
                 if update_one(c, cfg["paths"]["raw_dir"], start, end,
                               cfg["collector"].get("adjust", "qfq"),
@@ -636,11 +547,11 @@ def page_data():
                     ok += 1
             except Exception as e:
                 st.warning(f"{c} 失败: {e}")
-            progress.progress((i + 1) / len(all_codes), text=f"采集 {c} ({i+1}/{len(all_codes)})")
+            progress.progress((i + 1) / len(pick), text=f"采集 {c} ({i+1}/{len(pick)})")
         if do_dump:
             with st.spinner("转换为 qlib bin..."):
                 dump(cfg)
-        st.success(f"采集完成: {ok}/{len(all_codes)} 只成功 ✅")
+        st.success(f"采集完成: {ok}/{len(pick)} 只成功 ✅")
         # 不调 st.rerun(): 下方"数据状态"会在本次渲染刷新; rerun 会与导航 widget 撞 key
 
     st.divider()
@@ -674,7 +585,7 @@ def page_data():
 # ============== 页面: 回测 ==============
 def page_backtest():
     st.title("📊 回测")
-    cfg = get_cfg()
+    cfg = load_config()
 
     if not qlib_ready(cfg):
         st.warning("qlib 数据未就绪, 请先在「🧪 自研模型 → 数据采集」采集并 dump 数据。")
@@ -747,7 +658,7 @@ def page_backtest():
 def page_rotation():
     st.title("🔁 轮动策略")
     st.caption("板块龙头轮动 · 大盘择时 · 追高过滤 · 回撤预算控制")
-    cfg = get_cfg()
+    cfg = load_config()
     rc = cfg.get("rotation", {})
 
     st.subheader("参数调节 (拖动实时看效果)")
@@ -756,15 +667,13 @@ def page_rotation():
     target = col[1].slider("🎯 目标最大回撤", 0.05, 0.30, float(rc.get("max_dd_target", 0.15)), 0.01)
     bias = col[2].slider("乖离上限(越低越不追高)", 0.08, 0.30, float(rc.get("bias_max", 0.20)), 0.01)
 
-    universe = rc.get("universe", "config/sector_leaders.yaml")
-    # 满仓日收益只算一次(缓存), 滑块拖动时即时缩仓重算
+    # Streamlit 忽略下划线开头的参数。缓存包含影响满仓收益的输入，目标回撤单独重算。
     @st.cache_data(show_spinner="计算满仓回测...", ttl=600)
-    def _full_daily(_topn, _bias, _universe):
-        from strategy.rotation import backtest_rotation
-        bt = backtest_rotation(cfg, topn=_topn, bias_max=_bias, max_per_sector=1, exposure=1.0)
+    def _full_daily(cfg, topn, bias):
+        bt = backtest_rotation(cfg, topn=topn, bias_max=bias, max_per_sector=1, exposure=1.0)
         return bt["daily_ret"], bt["bench_daily"], bt["dates"]
 
-    daily, bench_daily, dates = _full_daily(topn, bias, universe)
+    daily, bench_daily, dates = _full_daily(cfg, topn, bias)
     full = metrics_from_returns(daily, 1.0)
     exposure = min(1.0, target / abs(full["max_dd"])) if full["max_dd"] != 0 else 1.0
     scaled = metrics_from_returns(daily, exposure)
@@ -808,7 +717,6 @@ def page_rotation():
     st.subheader("本期轮动信号")
     if st.button("🔄 生成最新信号", type="primary"):
         with st.spinner("计算信号..."):
-            from strategy.rotation import rotation_signal, signal_to_markdown
             st.session_state["rot_sig"] = rotation_signal(cfg, topn=topn, max_per_sector=1)
     sig = st.session_state.get("rot_sig")
     if sig:
@@ -821,7 +729,6 @@ _ETF_HOLDINGS_FILE = "data/cache/etf_holdings.yaml"
 
 def _load_etf_holdings() -> dict:
     """加载ETF持仓 {code: {name, shares, cost, last_px}}。不存在返回 {}。"""
-    import yaml
     p = ROOT / _ETF_HOLDINGS_FILE
     if not p.exists():
         return {}
@@ -830,7 +737,6 @@ def _load_etf_holdings() -> dict:
 
 
 def _save_etf_holdings(holdings: dict):
-    import yaml
     p = ROOT / _ETF_HOLDINGS_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(yaml.safe_dump({"holdings": holdings}, allow_unicode=True, sort_keys=False),
@@ -1000,7 +906,7 @@ def _show_etf_backtest(bt: dict, daily_key: str, prefix: str, exposure_target: f
 
 
 def _page_trend(cfg):
-    from strategy.etf import trend_signal, single_etf_status
+    from strategy.etf import backtest_trend, trend_signal, single_etf_status
     ec = cfg.get("etf", {}); tc = ec.get("trend", {})
     ma_s = int(tc.get("ma_short", 20)); ma_l = int(tc.get("ma_long", 60))
     confirm = int(tc.get("confirm_days", 2)); band = float(tc.get("band_filter", 0.005))
@@ -1105,16 +1011,14 @@ def _page_trend(cfg):
         band2 = col[3].slider("带宽过滤%", 0.0, 3.0, band * 100, 0.1, key="etf_t_band") / 100
         freq2 = col[4].select_slider("调仓频率", [1, 5, 10, 20], int(tc.get("rebalance_freq", 5)), key="etf_t_freq")
 
-        @st.cache_data(show_spinner="回测趋势择时...", ttl=600)
-        def _bt_trend(ma_s, ma_l, confirm, band, freq):
-            from strategy.etf import backtest_trend
-            return backtest_trend(cfg, ma_short=ma_s, ma_long=ma_l, confirm_days=confirm,
-                                  band_filter=band, freq=freq)
-        _show_etf_backtest(_bt_trend(ma_s2, ma_l2, confirm2, band2, freq2), "etf_trend", "趋势择时")
+        cached_trend = st.cache_data(show_spinner="回测趋势择时...", ttl=600)(backtest_trend)
+        bt = cached_trend(cfg, ma_short=ma_s2, ma_long=ma_l2, confirm_days=confirm2,
+                          band_filter=band2, freq=freq2)
+        _show_etf_backtest(bt, "etf_trend", "趋势择时")
 
 
 def _page_rotation(cfg):
-    from strategy.etf import rotation_signal
+    from strategy.etf import backtest_rotation as etf_rotation, rotation_signal
     ec = cfg.get("etf", {}); rc = ec.get("rotation", {})
     pool_label = st.radio("标的池", ["broad 宽基+黄金(稳健)", "sector 行业主题(叠大盘择时)"],
                           horizontal=True, key="etf_r_pool")
@@ -1165,12 +1069,10 @@ def _page_rotation(cfg):
         mom_s2 = col[2].slider("短动量", 5, 40, mom_s, key="etf_r_moms")
         freq2 = col[3].select_slider("调仓频率", [1, 5, 10, 20], int(rc.get("rebalance_freq", 5)), key="etf_r_freq")
 
-        @st.cache_data(show_spinner="回测轮动...", ttl=600)
-        def _bt_rot(pool_key, topn, mom_l, mom_s, freq):
-            from strategy.etf import backtest_rotation
-            return backtest_rotation(cfg, pool=pool_key, topn=topn, mom_long=mom_l, mom_short=mom_s, freq=freq)
+        cached_rotation = st.cache_data(show_spinner="回测轮动...", ttl=600)(etf_rotation)
+        bt = cached_rotation(cfg, pool=pool_key, topn=topn2, mom_long=mom_l2, mom_short=mom_s2, freq=freq2)
         prefix = "宽基轮动" if pool_key == "broad" else "行业轮动"
-        _show_etf_backtest(_bt_rot(pool_key, topn2, mom_l2, mom_s2, freq2), "etf_rot", prefix)
+        _show_etf_backtest(bt, "etf_rot", prefix)
 
 
 def _page_smart(cfg):
@@ -1257,7 +1159,8 @@ def _page_smart(cfg):
     st.divider()
     # 4. 多因子评分排行
     st.subheader("🧪 多因子评分排行")
-    mf = multifactor_signal(cfg, pool=pk)
+    # 宽基的情绪上限只裁减 top，评分排行可直接复用完整候选表。
+    mf = sig if pk == "broad" else multifactor_signal(cfg, pool=pk)
     if not mf["candidates"].empty:
         show = ["name", "code", "close", "trend", "mom", "rs", "multifactor_score"]
         show = [c for c in show if c in mf["candidates"].columns]
@@ -1270,18 +1173,14 @@ def _page_smart(cfg):
     # 5. 回测 (折叠)
     with st.expander("🔬 回测（高级, 默认收起）", expanded=False):
         @st.cache_data(show_spinner="回测智能策略...", ttl=600)
-        def _bt_smart(pk):
+        def _bt_smart(cfg, pk):
             from strategy.etf import backtest_multifactor, backtest_rotation_flow
             return backtest_rotation_flow(cfg) if pk == "sector" else backtest_multifactor(cfg, pool="broad")
-        _show_etf_backtest(_bt_smart(pk), "etf_smart", "智能策略")
+        _show_etf_backtest(_bt_smart(cfg, pk), "etf_smart", "智能策略")
 
 
 def _page_explore(cfg):
-    """🔬 周期探索: 事件窗口季节性 + 探索发现 + regime 条件(中期周/月级研究)。
-
-    顶级 import(遵守 app-dir-on-syspath: 不在 app.py 里 from app.X)。
-    """
-    import plotly.graph_objects as go
+    """事件窗口季节性、相关性与市场状态分析。"""
     from collector.store import universe_panel
     from strategy.seasonality import (seasonality_stats, window_distribution,
         anchor_event_study, window_to_markdown)
@@ -1303,29 +1202,28 @@ def _page_explore(cfg):
     freq = st.radio("频率", ["M 月", "W 周"], horizontal=True, key="exp_freq")
     fq = "M" if freq.startswith("M") else "W"
 
-    @st.cache_data(show_spinner="加载序列...", ttl=300)
-    def _panel(sel, fq):
-        from common import load_config as _lc
-        return universe_panel(_lc(), list(sel), fq)
-    panel, names, meta = _panel(tuple(sel_cats), fq)
+    cached_panel = st.cache_data(show_spinner="加载序列...", ttl=300)(universe_panel)
+    panel, names, meta = cached_panel(cfg, sel_cats, fq)
     if panel.empty:
         st.warning("无数据。先在终端跑: `python scripts/init_cycle.py --years 15`")
         return
 
     price_ids = [c for c in panel.columns if meta.get(c, {}).get("kind") == "price"]
+    if not price_ids:
+        st.warning("周期探索需要价格数据，请选择并采集至少一组 ETF、港股或商品。")
+        return
     rate_ids = [c for c in panel.columns if meta.get(c, {}).get("kind") == "rate"]
     st.caption(f"已加载 **{panel.shape[1]} 序列** × {panel.shape[0]} {fq}期 "
                f"({panel.index.min().date()}~{panel.index.max().date()})")
 
-    def _opts(ids):
-        return {c: f"{names.get(c, c)} ({c})" for c in ids}
+    def _series_label(code):
+        return f"{names.get(code, code)} ({code})"
 
     tab1, tab2, tab3 = st.tabs(["📅 事件窗口季节性", "🕸 探索发现", "📐 regime 条件"])
 
     # ====== Tab1: 事件窗口季节性 ======
     with tab1:
-        target = st.selectbox("选标的", price_ids, format_func=lambda c: _opts(price_ids).get(c, c),
-                              key="exp_t1")
+        target = st.selectbox("选标的", price_ids, format_func=_series_label, key="exp_t1")
         level = panel[target].dropna()
         min_n = cc.get("min_n", 5)
 
@@ -1350,8 +1248,7 @@ def _page_explore(cfg):
 
         st.markdown("**行情窗口分布(逐年检出, 刻画漂移; 起止 std 越大 = 漂移越大)**")
         dist = window_distribution(level, method=cc.get("window", {}).get("method", "peak"),
-                                   cross_validate=cc.get("window", {}).get("cross_validate", True),
-                                   min_n=min_n)
+                                   cross_validate=cc.get("window", {}).get("cross_validate", True))
         st.markdown(window_to_markdown(dist, names.get(target, target)))
         if dist.get("windows") is not None and not dist["windows"].empty:
             st.dataframe(dist["windows"][["year", "start", "end", "duration",
@@ -1361,7 +1258,7 @@ def _page_explore(cfg):
         st.markdown("**锚点 event-study(外因 → 行情是否系统性跟动)**")
         if rate_ids:
             anchor = st.selectbox("锚点序列(ENSO/用电量/利率...)", rate_ids,
-                                  format_func=lambda c: _opts(rate_ids).get(c, c), key="exp_anchor")
+                                  format_func=_series_label, key="exp_anchor")
             c_dir, c_thr, c_pre, c_post = st.columns(4)
             direction = c_dir.radio("事件", ["above ≥阈值", "below ≤阈值"], horizontal=True, key="exp_dir")
             thr = c_thr.number_input("阈值", value=0.5, step=0.1, key="exp_thr")
@@ -1395,16 +1292,10 @@ def _page_explore(cfg):
     with tab2:
         ret = panel[price_ids].pct_change(fill_method=None).dropna(how="all")
         target2 = st.selectbox("选 target(看谁跟随它/谁领先它)", price_ids,
-                               format_func=lambda c: _opts(price_ids).get(c, c), key="exp_t2")
+                               format_func=_series_label, key="exp_t2")
 
-        @st.cache_data(show_spinner="扫描相关性...", ttl=600)
-        def _disc(sel, fq, tgt):
-            from common import load_config as _lc
-            p, nm, mt = universe_panel(_lc(), list(sel), fq)
-            pids = [c for c in p.columns if mt.get(c, {}).get("kind") == "price"]
-            rt = p[pids].pct_change(fill_method=None).dropna(how="all")
-            return discover(tgt, rt, mt, nm)
-        res = _disc(tuple(sel_cats), fq, target2)
+        cached_discover = st.cache_data(show_spinner="扫描相关性...", ttl=600)(discover)
+        res = cached_discover(target2, ret, meta, names)
         if "error" in res:
             st.warning(res["error"])
         else:
@@ -1431,7 +1322,8 @@ def _page_explore(cfg):
             st.plotly_chart(fig3, use_container_width=True)
 
         st.markdown("**顶级领先指标(领先最多下游 = 隐藏先行指标)**")
-        ll = lead_lag_matrix(ret, max_lag=cc.get("max_lag", 8))
+        cached_lags = st.cache_data(show_spinner="计算领先关系...", ttl=600)(lead_lag_matrix)
+        ll = cached_lags(ret, max_lag=cc.get("max_lag", 8))
         g = lead_lag_graph(ll, meta, names, corr_threshold=0.3)
         if not g["leaders"].empty:
             st.dataframe(g["leaders"].rename(columns={
@@ -1443,8 +1335,7 @@ def _page_explore(cfg):
 
     # ====== Tab3: regime 条件 ======
     with tab3:
-        target3 = st.selectbox("选标的", price_ids,
-                               format_func=lambda c: _opts(price_ids).get(c, c), key="exp_t3")
+        target3 = st.selectbox("选标的", price_ids, format_func=_series_label, key="exp_t3")
         rtype = st.selectbox("regime 维度",
                              ["ENSO(厄尔尼诺/拉尼娜)", "市场牛熊", "流动性(M2)"], key="exp_rtype")
         level3 = panel[target3].dropna()
@@ -1510,7 +1401,7 @@ def _safe_int(x):
 def page_etf():
     st.title("📊 ETF策略")
     st.caption("场内宽基 · 给你操作建议(持有/卖出/观望 + 原因), 不只是回测")
-    cfg = get_cfg()
+    cfg = load_config()
     tab_trend, tab_rot, tab_smart, tab_explore = st.tabs(
         ["📈 趋势择时", "🔄 动量轮动", "🧠 智能策略", "🔬 周期探索"])
     with tab_trend:
@@ -1532,7 +1423,7 @@ def page_agent():
     st.title("🤖 研究助手")
     st.caption("中期经济研究 agent · 调用季节性/相关性/regime 工具 + 规律知识库 · "
                "统计诚实(N/CI/FDR/相关非因果)。规律默认 tentative, 升 confirmed 需过门槛。")
-    cfg = get_cfg()
+    cfg = load_config()
     env = cfg.get("agent", {}).get("api_key_env", "ZHIPUAI_API_KEY")
     if not has_key(cfg):
         st.warning(f"⚠️ 未配置 {env}。终端 `export {env}=你的key` 后重启 app 即可对话"
@@ -1585,9 +1476,6 @@ def page_shortterm():
     st.title("🎰 短线博弈")
     st.caption("情绪温度计 · 打板梯队 · 题材热度 · 龙虎榜游资 · 风控仓位（免费）")
 
-    # ---- stale-while-revalidate: 秒开(用上次数据) + 后台静默刷新 + 仅变化才整体重渲染 ----
-    from datetime import timedelta
-
     @st.cache_data(show_spinner=False, ttl=300)
     def _fetch():
         from strategy.short_term import market_sentiment, limit_up_ladder, strong_pool
@@ -1607,17 +1495,6 @@ def page_shortterm():
 
     if "st_bundle" not in st.session_state:
         st.session_state["st_bundle"] = None
-
-    def _sig(b):
-        """数据指纹: 变了才值得重渲染。"""
-        if not b:
-            return None
-        s = b.get("sent", {}) or {}
-        try:
-            topc = b["concepts"].iloc[0]["板块"] if (b.get("concepts") is not None and not b["concepts"].empty) else ""
-        except Exception:
-            topc = ""
-        return (s.get("date"), s.get("n_zt"), s.get("max_streak"), int(s.get("temp", 0)), topc)
 
     ctrl = st.columns([2, 1, 3])
     ctrl[0].caption("🔄 用缓存秒开；点右边立即刷新")
@@ -1741,8 +1618,8 @@ def page_intraday():
     st.success(f"✅ Pro 已激活 (到期 {info['exp']})")
 
     from live.intraday_monitor import is_market_hours, _watch_codes, ALERT_LOG
-    cfg = get_cfg()
-    codes = _watch_codes(cfg)
+    cfg = load_config()
+    codes = _watch_codes()
     c1, c2 = st.columns(2)
     c1.metric("监控池", f"{len(codes)} 只")
     c2.metric("交易时段", "是 ✅" if is_market_hours() else "否（盘外）")
@@ -1761,7 +1638,7 @@ def page_intraday():
             try:
                 from live.intraday_monitor import run_once
                 state = {}
-                Path(ALERT_LOG).parent.mkdir(parents=True, exist_ok=True)
+                ALERT_LOG.parent.mkdir(parents=True, exist_ok=True)
                 with open(ALERT_LOG, "a", encoding="utf-8") as fh:
                     n = run_once(cfg, codes, state, fh, force=True)
                 if n:
@@ -1772,9 +1649,8 @@ def page_intraday():
                 st.error(f"测试失败: {e}")
 
     st.subheader("预警日志")
-    log_p = Path(ALERT_LOG)
-    if log_p.exists():
-        lines = log_p.read_text(encoding="utf-8").strip().splitlines()
+    if ALERT_LOG.exists():
+        lines = ALERT_LOG.read_text(encoding="utf-8").strip().splitlines()
         st.text("\n".join(lines[-30:]) or "(空)")
     else:
         st.caption("暂无预警记录。")
@@ -1792,7 +1668,7 @@ def page_model():
     st.success(f"✅ Pro 已激活 (到期 {info['exp']})")
     st.caption("横截面面板模型: 各股滞后指标 → 未来N日收益/方向。单股短周期信噪比低, 结果仅供参考。")
 
-    cfg = get_cfg()
+    cfg = load_config()
     col = st.columns(4)
     universe = col[0].selectbox("股票池", ["watchlist", "sector_leaders"], 0)
     label = col[1].selectbox("标签", ["ret(收益回归)", "dir(涨跌方向)"], 0)
@@ -1804,20 +1680,21 @@ def page_model():
     if st.button("🚀 开始训练", type="primary"):
         with st.spinner("建面板 + 训练 + 评估..."):
             try:
-                from model.trainer import train_pipeline, metrics_to_markdown
-                m = train_pipeline(cfg, universe=universe, horizon=horizon,
-                                   label=label_key, model_type=model_type, train_end=train_end)
-                st.session_state["ml_metrics"] = m
+                from model.trainer import train_pipeline
+                st.session_state["ml_metrics"] = train_pipeline(
+                    cfg, universe=universe, horizon=horizon, label=label_key,
+                    model_type=model_type, train_end=train_end)
                 st.success("训练完成 ✅")
             except Exception as e:
                 st.error(f"训练失败: {e}")
 
     m = st.session_state.get("ml_metrics")
     if m:
+        from model.trainer import metrics_to_markdown
         st.markdown(metrics_to_markdown(m))
 
     st.divider()
-    st.subheader(f"已保存模型（最多保留 5 个，按评测结果记录）")
+    st.subheader("已保存模型（最多保留 5 个，按评测结果记录）")
     try:
         from model.trainer import list_models, delete_model
         models = list_models()
@@ -1854,7 +1731,7 @@ def page_model():
 def page_recommend():
     st.subheader("🎯 模型推荐持仓")
     st.caption("多因子模型在自选股里打分，选 top-N 作为目标持仓。生成后到「💼 持仓与推荐」看每只持仓的加仓/减仓建议。")
-    cfg = get_cfg()
+    cfg = load_config()
     nm = _names()
     target_csv = ROOT / cfg["paths"]["cache_dir"] / "target_portfolio.csv"
     cap = st.number_input("参考资金(元)", value=1_000_000, step=100_000, key="rec_cap")
@@ -1891,33 +1768,33 @@ def page_recommend():
                 st.error(f"生成失败: {e}")
 
 
+def page_portfolio():
+    from live.portfolio_page import render_portfolio
+    render_portfolio()
+
+
 # ============== 主导航 ==============
 def page_model_hub():
     """自研模型一站式: 子导航切换模块(只渲染当前模块, 避免 st.tabs 一次性渲染全部
     导致与侧栏导航 widget 撞 key 的 Streamlit 1.50 bug)。"""
     st.title("🧪 自研模型")
     st.caption("股票池与数据 → 配置 → 回测/推荐 → 轮动 → 训练模型，一站式策略研发。")
-    modules = ["⭐ 自选股", "🗃️ 数据采集", "⚙️ 参数配置", "📊 回测",
-               "🎯 推荐持仓", "🔁 轮动策略", "🎓 训练模型(Pro)"]
-    sub = st.radio("模块", modules, horizontal=True, key="model_sub")
-    if sub == "⭐ 自选股":
-        page_watchlist()
-    elif sub == "🗃️ 数据采集":
-        page_data()
-    elif sub == "⚙️ 参数配置":
-        page_config()
-    elif sub == "📊 回测":
-        page_backtest()
-    elif sub == "🎯 推荐持仓":
-        page_recommend()
-    elif sub == "🔁 轮动策略":
-        page_rotation()
-    elif sub == "🎓 训练模型(Pro)":
-        page_model()
+    modules = {
+        "⭐ 自选股": page_watchlist,
+        "🗃️ 数据采集": page_data,
+        "⚙️ 参数配置": page_config,
+        "📊 回测": page_backtest,
+        "🎯 推荐持仓": page_recommend,
+        "🔁 轮动策略": page_rotation,
+        "🎓 训练模型(Pro)": page_model,
+    }
+    sub = st.radio("模块", list(modules), horizontal=True, key="model_sub")
+    modules[sub]()
 
 
 PAGES = {
     "📈 概览": page_overview,
+    "🧭 组合研究": page_portfolio,
     "💼 持仓与推荐": page_holdings,
     "🧪 自研模型": page_model_hub,
     "📊 ETF策略": page_etf,

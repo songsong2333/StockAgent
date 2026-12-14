@@ -90,7 +90,7 @@ def test_loop_no_key_degrades(monkeypatch):
 
 def test_loop_history_is_passed_through(monkeypatch):
     captured = {}
-    def _capture(cfg, messages, tools=None, purpose="chat", **kw):
+    def _capture(cfg, messages, **kw):
         captured["msgs"] = messages
         return _FakeMsg(content="ok")
     monkeypatch.setattr(allm, "has_key", lambda cfg: True)

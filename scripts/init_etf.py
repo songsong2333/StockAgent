@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd
 
 from common import load_config, setup_logger
-from collector.etf_collector import update_all, pool_codes
+from collector.etf_collector import update_all
 
 log = setup_logger("scripts.init_etf")
 
@@ -32,23 +32,17 @@ def main():
     args = parse_args()
     cfg = load_config()
 
-    end = pd.Timestamp.now().strftime("%Y-%m-%d")
-    start = (pd.Timestamp.now() - pd.DateOffset(years=args.years)).strftime("%Y-%m-%d")
-    # 覆盖配置的起始日期, 用命令行指定区间
+    today = pd.Timestamp.now()
+    end = today.strftime("%Y-%m-%d")
+    start = (today - pd.DateOffset(years=args.years)).strftime("%Y-%m-%d")
     cfg["collector"]["start_date"] = start
+    codes = [c.strip().zfill(6) for c in args.codes.split(",") if c.strip()] if args.codes else None
 
-    if args.codes:
-        codes = [c.strip().zfill(6) for c in args.codes.split(",") if c.strip()]
-        log.info(f"指定 ETF {len(codes)} 只: {codes}")
-    else:
-        codes = pool_codes(cfg)
-        log.info(f"ETF 池 {len(codes)} 只: {codes}")
-
-    log.info(f"=== 开始采集 {start} ~ {end} (前复权, 不 dump qlib) ===")
+    log.info(f"=== 开始采集 ETF {start} ~ {end} ===")
     ok, failed = update_all(cfg, codes=codes, end=end)
     if failed:
-        log.warning(f"采集失败的代码(代码错/退市/限流, 请核对 config/etf_pool.yaml): {failed}")
-    log.info(f"初始化完成 ✅ 成功 {ok}/{len(codes)}")
+        log.warning(f"采集失败的代码(请核对 config/etf_pool.yaml): {failed}")
+    log.info(f"初始化完成 ✅ 成功 {ok}/{ok + len(failed)}")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from typing import List
 import akshare as ak
 import pandas as pd
 
-from common import setup_logger, to_qlib_code
+from common import EXCHANGE_PREFIX, setup_logger
 from collector.aux_collector import get_st_codes
 
 log = setup_logger("collector.pool")
@@ -39,7 +39,7 @@ def get_stock_pool(cfg: dict) -> pd.DataFrame:
     df = get_all_a_shares()
 
     # 交易所前缀
-    df["exchange"] = df["code"].str[0].map({"6": "SH", "0": "SZ", "3": "SZ", "8": "BJ", "4": "BJ"})
+    df["exchange"] = df["code"].str[0].map(EXCHANGE_PREFIX)
     df = df[df["exchange"].notna()].copy()
 
     # 剔除北交所
@@ -59,7 +59,7 @@ def get_stock_pool(cfg: dict) -> pd.DataFrame:
         df = df[~df["code"].isin(st)]
         log.info(f"剔除ST {before - len(df)} 只")
 
-    df["qlib_code"] = df["code"].apply(to_qlib_code)
+    df["qlib_code"] = df["exchange"] + df["code"]
     df = df[["qlib_code", "code", "name", "exchange"]].reset_index(drop=True)
     log.info(f"股票池最终 {len(df)} 只 (SH {len(df[df.exchange=='SH'])} / SZ {len(df[df.exchange=='SZ'])})")
     return df

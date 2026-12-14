@@ -5,8 +5,7 @@
 """
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Tuple, Optional
+from typing import Tuple
 
 import pandas as pd
 import qlib

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pickle
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 import numpy as np
 import pandas as pd
@@ -22,13 +22,11 @@ log = setup_logger("model.trainer")
 MODEL_DIR = Path("data/cache/models")
 
 
-def load_universe(cfg: dict, name: str = "watchlist") -> List[str]:
+def _universe_codes(name: str) -> List[str]:
     """读 universe: watchlist / sector_leaders。返回6位代码列表。"""
-    import yaml
     mapping = {"watchlist": "config/watchlist.yaml", "sector_leaders": "config/sector_leaders.yaml"}
     path = PROJECT_ROOT / mapping.get(name, mapping["watchlist"])
-    with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    data = load_config(path)
     items = data.get("leaders") or data.get("stocks") or []
     return [s["code"] for s in items]
 
@@ -59,7 +57,7 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
                    label: str = "ret", model_type: str = "lgbm",
                    train_end: str = "2025-12-31", topk: int = 3) -> dict:
     """端到端: 建面板 → 训练 → 评估 → 保存。返回指标 + 模型路径。"""
-    codes = load_universe(cfg, universe)
+    codes = _universe_codes(universe)
     panel = build_panel(cfg, codes, horizon)
     panel = panel.sort_values("date").reset_index(drop=True)
     split = pd.Timestamp(train_end)
@@ -70,7 +68,6 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
 
     Xtr = tr[TS_FEATURES].to_numpy(float)
     yret_tr = tr["fwd_ret"].to_numpy(float)
-    ytr = yret_tr if label == "ret" else (yret_tr > 0).astype(int)
     Xte = te[TS_FEATURES].to_numpy(float)
     yret_te = te["fwd_ret"].to_numpy(float)
 
@@ -81,7 +78,7 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
         pred_kind = "ridge"
     else:
         import lightgbm as lgb
-        y_lgb = yret_tr if label == "ret" else ytr
+        y_lgb = yret_tr if label == "ret" else (yret_tr > 0).astype(int)
         ds = lgb.Dataset(Xtr, label=y_lgb)
         params = {"objective": "regression" if label == "ret" else "binary",
                   "num_leaves": 16, "learning_rate": 0.05, "feature_fraction": 0.9,
@@ -94,7 +91,7 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
     # 评估
     te = te.assign(pred=pred_te, actual=yret_te)
     # IC: 每日 spearman(pred, actual) 均值
-    ic = te.groupby("date").apply(
+    ic = te.groupby("date")[["pred", "actual"]].apply(
         lambda g: g["pred"].corr(g["actual"], method="spearman")
         if len(g) > 2 else np.nan).mean()
     # 方向命中
@@ -104,8 +101,7 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
         if len(g) <= topk:
             return 0.0
         return g.nlargest(topk, "pred")["actual"].mean() - g["actual"].mean()
-    excess = te.groupby("date").apply(topk_excess).mean()
-    strat_ret = te.groupby("date").apply(topk_excess).sum()
+    excess = te.groupby("date")[["pred", "actual"]].apply(topk_excess)
 
     reliable = hit >= 0.55
     metrics = {
@@ -114,8 +110,8 @@ def train_pipeline(cfg: dict, universe: str = "watchlist", horizon: int = 5,
         "test_start": str(te["date"].min().date()), "test_end": str(te["date"].max().date()),
         "IC": round(float(ic) if pd.notna(ic) else 0, 3),
         "direction_hit": round(float(hit), 3),
-        "topk_excess_per_day": round(float(excess), 4),
-        "strategy_cum": round(float(strat_ret), 3),
+        "topk_excess_per_day": round(float(excess.mean()), 4),
+        "strategy_cum": round(float(excess.sum()), 3),
         "reliable": bool(reliable),
     }
     # 保存
@@ -167,7 +163,7 @@ def delete_model(filename: str) -> bool:
 
 
 def metrics_to_markdown(m: dict) -> str:
-    L = [f"## 🧠 自研模型训练结果\n"]
+    L = ["## 🧠 自研模型训练结果\n"]
     L.append(f"- universe: **{m['universe']}** | 标签: {m['label']}({m['horizon']}日) | 模型: {m['model']}")
     L.append(f"- 训练 {m['n_train']} / 测试 {m['n_test']} | 测试区间 {m['test_start']} ~ {m['test_end']}")
     L.append(f"- **IC**: {m['IC']} | **方向命中率**: {m['direction_hit']:.1%} | top{m.get('topk',3)}日均超额: {m['topk_excess_per_day']:+.2%}")

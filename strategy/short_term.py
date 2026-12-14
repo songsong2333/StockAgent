@@ -12,10 +12,7 @@ from typing import Optional
 import akshare as ak
 import pandas as pd
 
-from common import setup_logger, to_qlib_code
 from collector.aux_collector import latest_trade_date
-
-log = setup_logger("strategy.short_term")
 
 
 def _zt_pool(date: str) -> pd.DataFrame:
@@ -136,7 +133,7 @@ def to_markdown(sent: dict, ladder: pd.DataFrame, strong: pd.DataFrame) -> str:
     for _, r in top_ladder.iterrows():
         L.append(f"| {int(r['连板数'])}连 | {r['代码']} | {r['名称']} |")
     # 强势股
-    L.append(f"\n## 强势股 (成交额前列, 接近涨停)")
+    L.append("\n## 强势股 (成交额前列, 接近涨停)")
     L.append("| 代码 | 名称 | 涨跌幅 |")
     L.append("|---|---|---|")
     for _, r in strong.head(10).iterrows():

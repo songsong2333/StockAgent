@@ -1,14 +1,25 @@
 """确定性进出场(v2 趋势跟踪)单测: 合成数据, 确定性, 无网络/无数据文件。
 
-覆盖: 效率比/RSI/MACD/ATR 纯函数性质 + backtest_trend_follow 在"上涨→崩跌"合成序列上
+覆盖: 效率比/ATR 纯函数性质 + backtest_trend_follow 在"上涨→崩跌"合成序列上
 能进场并用移动止损离场, 且不出现未来函数(入场时间 <= 离场时间)。
 """
 import numpy as np
 import pandas as pd
 
 from strategy.entry_exit import (
-    efficiency_ratio, rsi, macd, atr, backtest_trend_follow, summarize_trades,
+    efficiency_ratio, atr, backtest_trend_follow,
+    daily_uptrend_state, daily_below_short_state,
 )
+
+
+def test_daily_state_uses_previous_session_and_skips_missing_dates():
+    days = pd.to_datetime(["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"])
+    daily = pd.DataFrame({"date": days, "close": [10, 12, 8, 11]})
+    bars = pd.DataFrame({"date": pd.to_datetime([
+        "2025-01-02 10:30", "2025-01-03 14:00", "2025-01-06 10:30",
+        "2025-01-06 14:00", "2025-01-07 10:30", "2025-01-08 10:30"])})
+    assert daily_uptrend_state(bars, daily, 1, 2).tolist() == [False, False, True, True, False, False]
+    assert daily_below_short_state(bars, daily, 2).tolist() == [False, False, False, False, True, False]
 
 
 # ---------- 纯函数 ----------
@@ -19,23 +30,6 @@ def test_efficiency_ratio_trend_vs_chop():
     chop = pd.Series(100 + np.tile([0, 1, 0, -1], 30))
     er_chop = efficiency_ratio(chop, 30).iloc[-1]
     assert er_chop < er_up                    # 震荡 < 趋势
-
-
-def test_rsi_bounds_and_extremes():
-    base = np.linspace(100, 300, 60)
-    base[::7] -= 1.0                          # 偶有小回撤, 避免"零亏损"退化(纯单调时 avg_loss=0→NaN)
-    up = pd.Series(base)
-    r = rsi(up, 14)
-    valid = r.dropna()
-    assert (valid <= 100).all() and (valid >= 0).all()
-    assert valid.iloc[-1] > 70                # 强势上涨 RSI 偏高
-
-
-def test_macd_shapes():
-    close = pd.Series(np.linspace(100, 150, 60))
-    dif, dea, hist = macd(close)
-    assert len(dif) == len(dea) == len(hist) == 60
-    assert np.isfinite(hist.iloc[-1])
 
 
 def test_atr_positive():
@@ -70,9 +64,7 @@ def _make_min(n_days=130, crash_frac=0.90):
 
 _CFG = {"entry_exit": {
     "daily_ma_short": 20, "daily_ma_long": 60,
-    "ma_short": 20, "ma_long": 60, "breakout_lookback": 20,
-    "vol_mult": 1.5, "rsi_period": 14, "rsi_lo": 50, "rsi_hi": 82,
-    "atr_period": 14, "atr_stop_mult": 2.0, "cooldown_bars": 8, "overextend_mult": 0.06,
+    "atr_period": 14,
     "donchian": 20, "er_n": 30, "er_min": 0.25, "atr_trail_mult": 3.0,
 }}
 
@@ -141,7 +133,7 @@ def test_live_signals_defense_etf_missing_data():
 
 
 def test_trend_follow_no_entry_without_trend():
-    # 纯震荡: ER 低 + 无方向 -> 不应有 A 级进场(或极少)
+    # 纯震荡: ER 低 + 无方向 -> 不应频繁进场
     ts = []
     for d in pd.date_range("2024-01-01", periods=80, freq="B"):
         for hh in ("10:30", "11:30", "14:00", "15:00"):
@@ -153,6 +145,12 @@ def test_trend_follow_no_entry_without_trend():
                        "low": np.minimum(open_, close) * 0.999, "close": close,
                        "volume": np.full(n, 1e6)})
     res = backtest_trend_follow(df, df, _CFG)
-    s = summarize_trades(res["trades"])
     # 震荡市要么不进, 进了也应是少数(抗whipsaw)
-    assert s["n"] <= 3
+    assert len(res["trades"]) <= 3
+
+
+def test_trend_follow_volume_filter_blocks_flat_volume():
+    bars = _make_min()
+    # 同一条趋势在没有放量时不能通过启用了放量确认的入口。
+    assert not backtest_trend_follow(bars, bars, _CFG)["trades"].empty
+    assert backtest_trend_follow(bars, bars, _CFG, vol_mult=1.2)["trades"].empty

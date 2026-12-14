@@ -1,165 +1,112 @@
-# A股量化交易系统
+# Stock Agent · A 股与 ETF 研究 Skill
 
-一套个人 A 股量化交易系统，覆盖完整闭环：**每日自动采集数据 → qlib 回测验证 → 多因子选股生成调仓信号 → 推送提醒**。并提供 **Mac 桌面应用**，可点击配置、可视化回测与调仓调试。
+Agent 通过 [`$stock-research`](skills/stock-research/SKILL.md) 研究 A 股价值股、红利 ETF 和场内 ETF 波段，检索研报与新闻，跟踪股价、RSI 和待验证假设。Skill 返回 JSON，调度和消息交付由调用 Agent 负责。Skill 不推送、不下单。
 
-技术栈：akshare（数据）+ qlib（回测/因子）+ LightGBM（模型）+ Streamlit（GUI）。
+## 接入 Skill
 
-## 功能
-
-- 📈 **数据采集**：akshare 拉全 A 股日线（前复权），增量更新，自动剔除 ST/新股/北交所
-- 📊 **回测**：qlib Alpha158 因子 + LightGBM，内置 A 股规则（T+1、佣金、印花税、涨跌停）
-- 📡 **信号调仓**：模型打分生成目标持仓，对比当前持仓输出买卖清单
-- 📨 **通知**：企业微信/钉钉 webhook + 邮件（SMTP）
-- ⏰ **定时**：macOS launchd 工作日盘后自动跑全流程
-- 🖥 **Mac 应用**：可视化配置 + 回测图表 + 调仓调试
-- 📊 **ETF 策略**：场内宽基/行业 ETF 的趋势择时 + 动量轮动，精确成本建模 + 信号防抖（独立于个股 qlib 管线）
-
-## 安装
+在仓库根目录运行。Windows 构建使用 Python 3.11，macOS 运行 LightGBM 需要 `libomp`。
 
 ```bash
-cd /Users/jojo/coding/stock_agent
 python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+source .venv/bin/activate             # Windows PowerShell 用 .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-> qlib 依赖较重，如安装失败可参考 [qlib 官方文档](https://github.com/microsoft/qlib)。
+保留仓库目录结构。仓库内的 `.agents/skills/stock-research` 和 `.claude/skills/stock-research` 均链接到 `skills/stock-research`。其他 Agent 可直接读取该目录的 `SKILL.md`，用脚本绝对路径从任意目录调用。首次运行用 `status` 查看本地状态，需要联网建库时再执行 `daily`。
 
-## 快速开始
-
-### 1. 初始化历史数据
 ```bash
-# 先用少量股票测试链路
-python scripts/init_history.py --symbols 000001,600000 --years 1
-
-# 全市场近5年（耗时数小时，建议后台运行）
-nohup python scripts/init_history.py --years 5 > init.log 2>&1 &
+python3 skills/stock-research/scripts/research.py status
+python3 skills/stock-research/scripts/research.py search --code 000333 --kind report
+python3 skills/stock-research/scripts/research.py prices --code 159941 --period 14
+python3 skills/stock-research/scripts/research.py portfolio
+python3 skills/stock-research/scripts/research.py daily
 ```
 
-### 2. 运行回测
+`daily` 联网索引研报、快讯、公告和收盘行情，复核到期假设，交易日收盘数据就绪时更新模拟组合。由调用 Agent 阅读原文、查找反证并以 `learn` 增补笔记。默认在 `data/knowledge/stock-research/` 保留 SQLite 研究库、每日归档和 `latest.md`。本地检索无需大模型密钥。`read` 会联网，读取研报首页需安装 Poppler。定时调用由本机 Codex 任务管理，其他机器克隆仓库后不会自动启动。
+
+## 简报预览
+
+默认使用本地缓存，两个盘中入口可加 `--live` 联网。先检查 `error`、`skipped`、`mode` 和数据时间，再使用 `text`。新检出不含行情、快照和个人账本。依赖持仓的简报需要已核实的本地账本，不能把未知持仓当成空仓。预览不会登记委托意图。
+
 ```bash
+python3 skills/stock-research/scripts/research.py brief nasdaq-daily
+python3 skills/stock-research/scripts/research.py brief nasdaq-intraday
+python3 skills/stock-research/scripts/research.py brief nasdaq-review
+python3 skills/stock-research/scripts/research.py brief etf-intraday
+```
+
+纳指简报的详略和标题由 `nasdaq.brief_mode` 与 `nasdaq.brief_title` 控制。直接运行 `scripts/run_nasdaq_*.py` 时结果打印到标准输出并在本地归档，加 `--dry-run` 仅预览。原有 A 股独立任务的通知配置不参与 Skill 调用。
+
+## 长期价值与右侧波段
+
+在「组合研究」查看固定主方案、滚动调权实验及前瞻记录。研究目标为扣费后年化 ≥ 10%、最大回撤幅度 ≤ 15%。模型只生成研究报告，不读取账户、不下单、不发送通知。
+
+```bash
+python scripts/run_portfolio.py --refresh             # 首次联网建立独立行情和年报缓存
+python scripts/run_portfolio.py --refresh --audit     # 完整检验起投月、股票池、执行延迟和合并现金流
+python scripts/run_portfolio.py --no-save             # 离线重算，不写入
+python scripts/run_portfolio.py --as-of 2025-12-31    # 历史回放，单独存档
+```
+
+详见[组合研究与迭代](docs/组合研究.md)和[独立配置](config/portfolio.yaml)。原有 `run_daily.py` 仍运行个股模型。
+
+## 按任务准备数据
+
+主配置在 [config/config.yaml](config/config.yaml)。以下命令使用默认数据目录。历史采集会联网，已有日线从缓存末日向后更新，增大 `--years` 不会自动回填更早的数据。
+
+### ETF 与周期探索
+
+```bash
+python scripts/init_etf.py --years 6                  # 全池，或加 --codes 510300,518880
+python scripts/init_cycle.py --only hk,alt            # 补充港股和替代数据
+python scripts/run_entry_exit.py                      # 采集指数数据并输出进出场信号
+python scripts/run_entry_exit.py --no-collect         # 使用本地缓存
+```
+
+[ETF 标的池](config/etf_pool.yaml)分为宽基、行业和季节性三组。配置了 `index` 的标的优先用新浪指数日线，失败时回退到东财 ETF 行情。**指数点位不能当作 ETF 成交价**，核算盈亏前请确认数据来源。
+
+周期探索可用 `python scripts/init_cycle.py --years 15` 一次采集全部类别。`--years` 只控制 ETF 和指数，港股与[替代数据](config/alt_sources.yaml)沿用 `collector.start_date`。
+
+### 个股与 qlib
+
+```bash
+# 小样本验证采集，保留现有 qlib 数据集
+python scripts/init_history.py --symbols 000001,600000 --years 3 --skip-dump
+
+# 全市场采集和转换，耗时较长。已有完整原始数据时可改用 --skip-collect
+python scripts/init_history.py --years 5
 python scripts/run_backtest.py
-```
-回测报告输出到 `data/cache/backtest_report.md`。
-
-### 3. 生成每日信号
-```bash
-python scripts/run_daily.py --dry-run      # 只生成不推送
-python scripts/run_daily.py                # 生成并推送(需配置 notify)
+python scripts/run_daily.py --dry-run
 ```
 
-## Mac 桌面应用
+- `--symbols` 限制本次采集和转换范围。转换时会把所选股票和配置的基准写入 qlib 标的清单。用 `python scripts/init_history.py --skip-collect` 可从全部本地原始数据重建。
+- 回测前检查 `universe` 指向的[自选股](config/watchlist.yaml)、`backtest.benchmark` 和 `model` 日期分段。数据应覆盖训练前六个月至测试结束，条数不足 `collector.exclude_new_days` 的标的会被过滤。
+- 每日任务检查交易日，再采集、转换、生成操作单。`--dry-run` 禁止推送，仍会联网和写文件。启用推送需配置 `notify`、设置 `live.dry_run: false` 并去掉命令行的 `--dry-run`。
 
-应用基于 Streamlit，本地运行自动打开浏览器，提供可视化配置与调试。
+## 可选界面
 
-### 启动方式
+用 `python -m streamlit run app/app.py` 启动浏览器界面。原生窗口用 `python app/desktop_app.py` 启动。打包、分发及用户目录见[构建应用](docs/构建应用.md)。
 
-**方式一：双击启动（最简单）**
-Finder 中双击 `启动应用.command` 文件即可。
+- **自研模型**集中管理自选股、数据采集、参数、回测、推荐持仓和模型训练。
+- **ETF 策略**提供趋势择时、动量轮动、智能策略和周期探索。首次使用先采集对应数据。
+- **研究助手**可选。使用对话功能需额外安装 `python -m pip install zhipuai` 并设置环境变量 `ZHIPUAI_API_KEY`，变量名由 `agent.api_key_env` 指定。
 
-**方式二：命令行**
-```bash
-streamlit run app/app.py
-# 或
-python app/launcher.py
-```
+## 文件与维护
 
-### 应用页面
-- **📈 概览**：系统状态、数据覆盖、最新调仓信号
-- **⚙️ 配置**：表单化编辑采集/模型/回测/通知参数，一键保存
-- **🗃️ 数据采集**：查看股票池、触发历史数据采集与 qlib 转换
-- **📊 回测**：运行回测，展示年化/夏普/回撤指标与净值曲线（plotly 交互图）
-- **📡 信号调仓**：编辑当前持仓、生成目标持仓、查看调仓清单、推送通知
+| 内容 | 默认位置 |
+|---|---|
+| 个股、基准及 qlib 数据集 | `data/raw/`、`data/qlib_data/` |
+| ETF、港股、替代数据 | `data/etf/`、`data/hk/`、`data/store/` |
+| 指数和纳指数据 | `data/index_min/`、`data/index_daily/`、`data/nasdaq/` |
+| 回测报告和净值 | `data/cache/backtest_report.md`、`data/cache/backtest_netvalue.csv` |
+| 目标持仓、调仓清单、操作单 | `data/cache/` 下的 `target_portfolio.csv`、`latest_signal.md`、`latest_order_sheet.md` |
 
-### 打包成原生 .app（可选）
-```bash
-pip install py2app
-# 在项目根创建 setup.py 后:
-py2applet --make-setup app/launcher.py
-python setup.py py2app
-```
-生成的 `.app` 可拖入「应用程序」文件夹，像普通 Mac 应用一样使用。
+**测试**可运行 `python -m pytest -q`。部分纳指用例依赖本地行情或快照，缺少数据时可能跳过。
 
-## ETF 策略（场内基金）
-
-针对个人小资金，用宽基/行业 ETF 做**趋势择时 + 动量轮动**，比个股选股更稳妥（分散、免印花税、门槛低、不易过拟合）。**与个股 qlib 管线完全解耦**——独立采集 + 自写精确佣金回测，不走 qlib。
-
-**分层标的池**（`config/etf_pool.yaml`，可自行增删）：
-- **宽基 + 避险**：沪深300 / 中证500 / 中证1000 / 创业板 / 科创50 + 黄金ETF
-- **行业/主题**：半导体 / 电池 / 消费 / 银行 / 医药 / 军工 等
-
-**两个策略**（应用「📊 ETF策略」页，免费）：
-- **📈 趋势择时**：双均线（MA20/MA60）+ 信号防抖（连续确认 + 均线带宽过滤 + 状态保持），均线上持有、下穿空仓。适合宽基+黄金池。
-- **🔄 动量轮动**：在池中选动量最强 topN。宽基池纯轮动；**行业池叠大盘择时开关**（沪深300 ETF 均线下连续确认 → 空仓避险）+ 短线动量横截面加权。
-
-**精确成本建模**（场内 ETF 规则）：佣金 `max(金额×万2.5, 5元/笔)`，最低 5 元门槛惩罚小额频繁调仓，**免印花税**。默认周度调仓（可调月度），实测换手 ~3.6x/年，低频不磨损。
-
-**首次采集 ETF 数据**：
-```bash
-# 全池近 6 年（宽基走新浪指数源，稳定；黄金/行业走东财）
-python scripts/init_etf.py --years 6
-# 指定几只快速测试
-python scripts/init_etf.py --codes 510300,588870 --years 3
-```
-
-**命令行回测/信号**：
-```bash
-python -c "from common import load_config; from strategy.etf import backtest_trend; \
-cfg=load_config(); bt=backtest_trend(cfg); \
-print(f'累计{bt[\"cum_ret\"]:+.1%} 回撤{bt[\"max_dd\"]:.1%} 换手{bt[\"turnover_annual\"]:.1f}x/年 {bt[\"n_trades\"]}笔')"
-```
-
-数据存 `data/etf/<代码>.parquet`（独立于个股 `data/raw/`），OHLCV，全程用原始 6 位代码。**宽基走新浪指数源**（`stock_zh_index_daily`，稳定不限流，采对应指数代理 ETF）；黄金/行业走东财 `fund_etf_hist_em`。宽基→指数映射在 `config/etf_pool.yaml` 的 `index` 字段（如 510300→sh000300、588870→sh000688）。⚠️ 宽基 parquet 存的是**指数点位**（非 ETF 元价），趋势/动量信号通用（相关 >0.99），精确盈亏用交易软件查 ETF 实际价。
-
-## 定时任务（macOS launchd）
+**macOS 定时任务**使用 [launchd 模板](scheduler/com.stockagent.daily.plist)。先把模板内所有绝对路径改成实际项目路径，创建 `data/cache/logs/`，并核对通知配置。加载后每天 16:30 触发，脚本在非交易日跳过。
 
 ```bash
-# 加载定时任务（工作日 16:30 自动运行每日流程）
 launchctl load scheduler/com.stockagent.daily.plist
-
-# 手动触发一次测试
-launchctl start com.stockagent.daily
-
-# 查看日志
 tail -f data/cache/logs/daily.log
-
-# 卸载
-launchctl unload scheduler/com.stockagent.daily.plist
+# 停用时执行 launchctl unload scheduler/com.stockagent.daily.plist
 ```
-
-脚本内部会判断交易日，非交易日（周末/节假日）自动跳过。
-
-## 配置
-
-核心配置在 `config/config.yaml`，也可在应用的「配置」页可视化编辑：
-
-| 模块 | 关键项 | 说明 |
-|---|---|---|
-| collector | adjust / exclude_st / exclude_new_days | 复权、ST/新股过滤 |
-| model | model_class / train/test 区间 | 模型与训练分段 |
-| backtest | topk / n_drop / commission_rate / stamp_duty | 持仓、成本、A 股规则 |
-| etf | trend(ma/防抖) / rotation(topn/动量/大盘择时) / benchmark_etf | ETF 策略参数（成本复用 backtest 段） |
-| live | topk / weight_scheme / dry_run | 目标持仓与推送开关 |
-| notify | webhook_url / smtp_* | 通知渠道 |
-
-## 项目结构
-
-```
-stock_agent/
-├── app/                  # Mac 桌面应用 (Streamlit, 含 ETF策略页)
-├── collector/            # 数据采集 (akshare → qlib bin; etf_collector 独立存 data/etf)
-├── factor/               # 因子封装 (Alpha158)
-├── strategy/             # 策略 + IC 分析 + 轮动/短线/ETF(etf.py)
-├── backtest/             # qlib 回测 + 报告
-├── live/                 # 信号生成 + 调仓 + 通知
-├── scripts/              # 命令行入口 (init_history / init_etf / run_daily ...)
-├── scheduler/            # launchd 定时
-├── config/               # 全局配置 + 标的池 (watchlist/sector_leaders/etf_pool)
-└── data/                 # raw(个股) / qlib_data / etf / cache
-```
-
-## 备注
-
-- 信号提醒版不涉及真实资金；未来接实盘（QMT/xtquant）在 `live/broker.py` 新增适配层即可。
-- akshare 接口偶有变动，采集模块已做字段容错与版本注释。
-- 本系统仅供学习研究，不构成投资建议。实盘交易有风险。

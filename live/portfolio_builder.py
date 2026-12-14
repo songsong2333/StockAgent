@@ -15,7 +15,7 @@ from typing import Tuple
 import pandas as pd
 import yaml
 
-from common import setup_logger, to_qlib_code
+from common import setup_logger
 
 log = setup_logger("live.portfolio")
 
@@ -47,12 +47,10 @@ def build_rebalance(target: pd.DataFrame, current: dict, total_capital: float) -
     target["target_value"] = (target["weight"] * total_capital).round(2)
 
     rows = []
-    all_codes = set(target.index) | set(holdings.keys())
+    all_codes = set(target.index) | set(holdings)
     for code in all_codes:
-        in_target = code in target.index
-        in_hold = code in holdings
-        cur_shares = holdings.get(code, {}).get("shares", 0) if in_hold else 0
-        if in_target:
+        cur_shares = holdings.get(code, {}).get("shares", 0)
+        if code in target.index:
             tv = float(target.loc[code, "target_value"])
             # 目标股数(按100股取整), 需价格; 此处用占位价0, 盘前填入后重算
             tgt_shares = int(tv / 100) * 100 if tv > 0 else 0

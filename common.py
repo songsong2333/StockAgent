@@ -1,4 +1,4 @@
-"""通用工具: 配置加载、代码格式转换、日志、交易日历。"""
+"""项目路径、配置、股票代码和日志。"""
 from __future__ import annotations
 
 import logging
@@ -62,7 +62,7 @@ CONFIG_PATH = PROJECT_ROOT / "config" / "config.yaml"
 # 0开头: 深交所主板 SZ (000/001/002)
 # 3开头: 深交所创业板 SZ (300/301)
 # 8/4开头: 北交所 BJ
-_EXCHANGE_PREFIX = {
+EXCHANGE_PREFIX = {
     "6": "SH",
     "0": "SZ",
     "3": "SZ",
@@ -74,9 +74,9 @@ _EXCHANGE_PREFIX = {
 def to_qlib_code(code: str) -> str:
     """6位A股代码 -> qlib代码, 如 '000001' -> 'SZ000001'。"""
     code = str(code).strip().zfill(6)
-    if code[0] not in _EXCHANGE_PREFIX:
+    if code[0] not in EXCHANGE_PREFIX:
         raise ValueError(f"无法识别的A股代码: {code}")
-    return f"{_EXCHANGE_PREFIX[code[0]]}{code}"
+    return f"{EXCHANGE_PREFIX[code[0]]}{code}"
 
 
 def to_raw_code(qlib_code: str) -> str:
@@ -84,20 +84,19 @@ def to_raw_code(qlib_code: str) -> str:
     return qlib_code[2:]
 
 
-def load_config(path: Optional[str] = None) -> dict:
+def load_config(path: str | Path | None = None) -> dict:
     """加载 YAML 配置, path 默认为 config/config.yaml。"""
     p = Path(path) if path else CONFIG_PATH
     with open(p, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
-def save_config(cfg: dict, path: Optional[str] = None):
+def save_config(cfg: dict, path: str | Path | None = None):
     """保存配置到 YAML。"""
-    import yaml as _yaml
     p = Path(path) if path else CONFIG_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
-        _yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
 
 
 def setup_logger(name: str, log_dir: Optional[str] = None, level: int = logging.INFO) -> logging.Logger:

@@ -22,7 +22,6 @@ from collector.dump_to_qlib import dump
 from live.signal_generator import generate_target_portfolio, save_portfolio
 from live.portfolio_builder import load_current_holdings, build_rebalance, to_markdown
 from live.notify import notify
-from backtest.report import save_report
 
 log = setup_logger("scripts.run_daily")
 

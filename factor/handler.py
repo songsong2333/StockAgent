@@ -1,17 +1,11 @@
-"""因子封装: 基于 qlib Alpha158, 输出可复用的 handler/dataset 配置。
-
-Alpha158 已内置 158 个量价因子(动量/反转/波动/量价/换手/形态等),
-作为多因子选股的冷启动因子库。自定义A股因子可在 custom_factors.py 扩展。
-"""
+"""回测和信号生成共用的 qlib 数据集、Alpha158 因子与模型配置。"""
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Dict, List, Union
+from typing import List, Union
 
 import pandas as pd
-import yaml
 
-from common import load_config, PROJECT_ROOT, to_qlib_code
+from common import load_config, resolve_data_path, to_qlib_code
 
 
 def load_universe(cfg: dict) -> Union[str, List[str]]:
@@ -19,29 +13,21 @@ def load_universe(cfg: dict) -> Union[str, List[str]]:
     uni = cfg.get("universe", "all")
     if uni == "all" or not uni:
         return "all"
-    path = Path(uni)
-    if not path.is_absolute():
-        path = PROJECT_ROOT / path
-    with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    data = load_config(resolve_data_path(uni))
     stocks = data.get("stocks", []) if isinstance(data, dict) else data
     return [to_qlib_code(s["code"]) for s in stocks]
 
 
-def _handler_kwargs(cfg: dict, start_time: str, end_time: str,
-                    fit_start: str, fit_end: str) -> dict:
-    """构建 Alpha158 handler 的 kwargs(处理器/标签/股票池), 日期由调用方给定。
-
-    回测(build_handler_config)与实盘推理(build_live_dataset_config)共用,
-    保证两条链路的因子/归一化/标签口径完全一致。
-    """
+def build_handler_config(cfg: dict) -> dict:
+    """回测和滚动推理采用相同的处理器，因子预热期均为六个月。"""
     m = cfg["model"]
+    warmup = pd.Timestamp(m["train_start"]) - pd.DateOffset(months=6)
     label = m.get("label", "Ref($close, -2) / Ref($close, -1) - 1")
     return {
-        "start_time": start_time,
-        "end_time": end_time,
-        "fit_start_time": fit_start,
-        "fit_end_time": fit_end,
+        "start_time": warmup.strftime("%Y-%m-%d"),
+        "end_time": m["test_end"],
+        "fit_start_time": m["train_start"],
+        "fit_end_time": m["train_end"],
         "instruments": load_universe(cfg),   # watchlist 代码列表 或 "all"
         "infer_processors": [
             # 去极值 + 标准化
@@ -58,14 +44,6 @@ def _handler_kwargs(cfg: dict, start_time: str, end_time: str,
         ],
         "label": [label],
     }
-
-
-def build_handler_config(cfg: dict) -> dict:
-    """构建 Alpha158 handler 配置(回测用, 日期取自 config 的固定分段)。"""
-    m = cfg["model"]
-    # 因子预热: start_time 比 train_start 提前 ~6个月, 让滚动因子在训练起点已生效
-    warmup_start = (pd.Timestamp(m["train_start"]) - pd.DateOffset(months=6)).strftime("%Y-%m-%d")
-    return _handler_kwargs(cfg, warmup_start, m["test_end"], m["train_start"], m["train_end"])
 
 
 def build_dataset_config(cfg: dict) -> dict:
@@ -110,24 +88,13 @@ def build_live_dataset_config(cfg: dict, as_of) -> dict:
     valid_start = valid_end - valid_len
     train_end = valid_start - pd.Timedelta(days=1)
     train_start = train_end - train_len
-    warmup_start = train_start - pd.DateOffset(months=6)   # 因子预热
-    return {
-        "class": "DatasetH",
-        "module_path": "qlib.data.dataset",
-        "kwargs": {
-            "handler": {
-                "class": "Alpha158",
-                "module_path": "qlib.contrib.data.handler",
-                "kwargs": _handler_kwargs(cfg, fmt(warmup_start), fmt(test_end),
-                                          fmt(train_start), fmt(train_end)),
-            },
-            "segments": {
-                "train": (fmt(train_start), fmt(train_end)),
-                "valid": (fmt(valid_start), fmt(valid_end)),
-                "test": (fmt(test_start), fmt(test_end)),
-            },
-        },
+    shifted = {
+        **m,
+        "train_start": fmt(train_start), "train_end": fmt(train_end),
+        "valid_start": fmt(valid_start), "valid_end": fmt(valid_end),
+        "test_start": fmt(test_start), "test_end": fmt(test_end),
     }
+    return build_dataset_config({**cfg, "model": shifted})
 
 
 def build_model_config(cfg: dict) -> dict:
@@ -155,8 +122,3 @@ def build_model_config(cfg: dict) -> dict:
             "kwargs": {"loss": "mse"},
         }
     raise ValueError(f"未知模型: {cls}")
-
-
-if __name__ == "__main__":
-    import yaml
-    print(yaml.safe_dump(build_handler_config(load_config()), allow_unicode=True))

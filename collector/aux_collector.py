@@ -4,7 +4,6 @@ akshare 接口偶有变动, 此处对字段做容错并集中维护, 便于后�
 """
 from __future__ import annotations
 
-import time
 from typing import List, Optional, Set
 
 import akshare as ak
@@ -75,8 +74,7 @@ def latest_closed_trade_date(now=None, close_hour: int = 16) -> str:
     dates = get_trade_dates(start="2010-01-01", end=today)
     if not dates:
         return today
-    # 当天已过收盘点且当天是交易日 -> 用当天; 否则用前一个
-    if now.hour >= close_hour and dates[-1] == today:
-        return dates[-1]
-    # 取倒数第二个(前一交易日); 若没有则退回最后一个
-    return dates[-2] if len(dates) >= 2 else dates[-1]
+    # 仅在今天是交易日且尚未收盘时跳过今天。周末和节假日的末项已经收盘。
+    if dates[-1] == today and now.hour < close_hour and len(dates) >= 2:
+        return dates[-2]
+    return dates[-1]

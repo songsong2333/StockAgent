@@ -10,18 +10,12 @@
 """
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 import pandas as pd
 
-from common import setup_logger, load_config
-from strategy.seasonality import detect_windows, window_distribution
-
-log = setup_logger("strategy.regime")
+from strategy.seasonality import detect_windows
 
 
-# ============== ENSO regime(厄尔尼诺/拉尼娜/中性) ==============
 def enso_regime_by_month(oni: pd.Series, threshold: float = 0.5) -> pd.Series:
     """逐月 ENSO 状态: ONI>=thr → 1(El Niño); <=-thr → -1(La Niña); 否则 0(Neutral)。"""
     s = oni.dropna().sort_index()
@@ -67,16 +61,12 @@ def _has_run(bool_arr: np.ndarray, min_run: int) -> bool:
 
 # ============== 市场 regime(月线牛熊震荡) ==============
 def market_regime_by_month(index_level: pd.Series, ma: int = 12) -> pd.Series:
-    """逐月市场状态: 价>MA且MA上行→牛(1); 价<MA且MA下行→熊(-1); 否则震荡(0)。
-
-    用 Donchian(高/低=近 ma 个月) 辅助: 价在上沿附近强化多头判定。
-    """
+    """逐月市场状态由价格相对均线的位置和均线方向决定。"""
     s = index_level.dropna().sort_index().resample("ME").last()
     if len(s) < ma + 2:
         return pd.Series(dtype=int)
     m = s.rolling(ma).mean()
     m_slope = m.diff() > 0
-    upper = s.rolling(ma).max()
     state = pd.Series(0, index=s.index, dtype=int)
     bull = (s > m) & m_slope
     bear = (s < m) & ~m_slope
@@ -172,7 +162,7 @@ def medium_term_signal(cfg: dict, code: str) -> dict:
     返回 {code, name, regime(牛/熊/震荡), price, ma3/ma6/ma12, advice}。
     """
     from collector.store import universe_panel
-    panel, names, meta = universe_panel(cfg, freq="M")
+    panel, names, _ = universe_panel(cfg, freq="M")
     if code not in panel.columns:
         return {"code": code, "error": f"{code} 不在面板"}
     s = panel[code].dropna()
@@ -192,24 +182,3 @@ def medium_term_signal(cfg: dict, code: str) -> dict:
             "regime": regime_label, "price": round(float(px), 2),
             "ma3": round(float(ma3), 2), "ma6": round(float(ma6), 2), "ma12": round(float(ma12), 2),
             "bull_aligned": bool(aligned), "advice": advice}
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    from collector.store import universe_panel
-    panel, names, meta = universe_panel(cfg)
-    # 厄尔尼诺 vs 中性年: 电力ETF 窗口是否不同?
-    oni = panel["enso_oni"]
-    enso_year = enso_regime_by_year(oni, threshold=cfg["cycle"]["regime"]["enso_threshold"])
-    print("ENSO 年度分布:", enso_year.value_counts().to_dict())
-    cond = conditional_window_stats(panel["159611"], enso_year)
-    print("\n电力ETF 窗口(按 ENSO regime 分组):")
-    for label in cond:
-        if label.startswith("_") or label == "warning":
-            continue
-        d = cond[label]
-        if d.get("n_years", 0) == 0:
-            continue
-        print(f"  [{label}] N={d['n_years']}  起月中位{d['start']['median']:.0f} 止月中位{d['end']['median']:.0f} "
-              f"幅度中位{d['magnitude']['median']:+.1%}")
-    print("\n", cond.get("warning", ""))

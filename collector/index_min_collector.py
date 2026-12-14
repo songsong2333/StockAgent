@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple, Union
 import akshare as ak
 import pandas as pd
 
-from common import setup_logger, ensure_dir, PROJECT_ROOT
+from common import setup_logger, ensure_dir, resolve_data_path
 
 log = setup_logger("collector.index_min")
 
@@ -94,9 +94,7 @@ def load_index_min(cfg: dict, symbol: str) -> pd.DataFrame:
 
 
 def resolve_min_dir(cfg: dict) -> Path:
-    d = cfg.get("paths", {}).get("index_min_dir", "data/index_min")
-    p = Path(d)
-    return p if p.is_absolute() else PROJECT_ROOT / p
+    return resolve_data_path(cfg.get("paths", {}).get("index_min_dir", "data/index_min"))
 
 
 def update_all_min(cfg: dict, symbols: Optional[List[str]] = None) -> Tuple[int, List[str]]:
@@ -178,7 +176,7 @@ def update_defense(cfg: dict, etf_code: str = None) -> bool:
     if df.empty:
         return False
     path = resolve_min_dir(cfg) / f"def_{code}.parquet"
-    ensure_dir(resolve_min_dir(cfg))
+    ensure_dir(path.parent)
     df.to_parquet(path, index=False)
     log.info(f"防守 {code} 日线已缓存: {len(df)}行 {df['date'].min().date()}~{df['date'].max().date()}")
     return True
@@ -210,9 +208,7 @@ INDEX_ARSENAL = {
 
 
 def _arsenal_dir(cfg: dict) -> Path:
-    d = cfg.get("paths", {}).get("index_daily_dir", "data/index_daily")
-    p = Path(d)
-    return p if p.is_absolute() else PROJECT_ROOT / p
+    return resolve_data_path(cfg.get("paths", {}).get("index_daily_dir", "data/index_daily"))
 
 
 def _safe_name(symbol: str) -> str:

@@ -135,7 +135,6 @@ def hot_seats(date: Optional[str] = None, topn: int = 10) -> pd.DataFrame:
     name_c = _col(df, "营业部名称", "名称") or df.columns[1]
     net_c = _col(df, "总买卖净额", "净额")
     buy_c = _col(df, "买入总金额")
-    sell_c = _col(df, "卖出总金额")
     nbuy_c = _col(df, "买入个股数")
     stocks_c = _col(df, "买入股票")
     out = pd.DataFrame({"营业部": df[name_c]})

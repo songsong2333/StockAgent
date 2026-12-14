@@ -4,15 +4,13 @@ history 只存自然语言 [user, assistant] 对(不存 tool 中间态), 节省�
 """
 from __future__ import annotations
 
-from common import setup_logger, load_config
-
-log = setup_logger("agent.chat")
+from common import load_config
 
 
 def reply(cfg: dict, message: str, history: list | None = None) -> dict:
     """单轮对话(给 app/CLI 共用)。返回 loop.run 的结果 {content, trace, no_key?, truncated?}。"""
     from agent.loop import run
-    return run(cfg, message, history=history, purpose="chat")
+    return run(cfg, message, history=history)
 
 
 def cli_repl() -> None:

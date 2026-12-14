@@ -72,7 +72,7 @@ def mine(topk: int = 2, sectors: Optional[List[str]] = None,
                 for _, r in cons.head(topk).iterrows():
                     out.append({"code": r["code"], "name": r["name"], "sector": ind})
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == 0:
                     time.sleep(sleep * 2)
                 else:
@@ -82,15 +82,9 @@ def mine(topk: int = 2, sectors: Optional[List[str]] = None,
     return out
 
 
-def to_yaml_rows(leaders: List[dict]) -> List[dict]:
-    """整理为 sector_leaders.yaml 的 leaders 格式。"""
-    return [{"code": l["code"], "name": l["name"], "sector": l["sector"]} for l in leaders]
-
-
 if __name__ == "__main__":
     # 默认: 只刷新当前 sector_leaders 里已有的板块
     import yaml
-    from pathlib import Path
     from common import PROJECT_ROOT
     p = PROJECT_ROOT / "config" / "sector_leaders.yaml"
     existing = []

@@ -1,5 +1,10 @@
 # 许可证 (付费激活, 不入库)
 config/.license
+# 本机凭据和运行数据
+config/.*_env
+.workbuddy/
+data/nasdaq/
+reports/
 
 # Python
 __pycache__/
@@ -7,6 +12,10 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+
+# pytest 缓存与显式 basetemp（派活时若未指定 basetemp，会在项目根留下临时目录）
+.pytest_cache/
+.pytest_*/
 
 # 数据 (体积大, 不入库)
 data/raw/
@@ -41,3 +50,6 @@ build/*.pkg
 build/*.pyz
 build/xref-*.html
 build/warn-*.txt
+
+# 每日金融研究库，包含本地笔记和已归档的假设
+data/knowledge/stock-research/

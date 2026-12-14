@@ -1,17 +1,10 @@
-"""GLM (智谱) 客户端封装 + 模型路由。
-
-tool-calling 是 OpenAI 兼容的: client.chat.completions.create(model, messages, tools,
-tool_choice="auto") → response.choices[0].message.tool_calls(OpenAI 格式)。
-
-模型路由: 监控→ glm-4.5-air(便宜), 对话→ glm-4.6(agent 调优)。均 config 可配。
-无 api_key 时抛 NoApiKeyError, 上层(chat/monitor)优雅降级。
-"""
+"""GLM 对话客户端，按需加载智谱 SDK。"""
 from __future__ import annotations
 
 import os
 from typing import Optional
 
-from common import setup_logger, load_config
+from common import setup_logger
 
 log = setup_logger("agent.llm")
 
@@ -49,22 +42,14 @@ def has_key(cfg: dict) -> bool:
     return bool(_api_key(cfg))
 
 
-def model_for(cfg: dict, purpose: str = "chat") -> str:
-    """按用途选模型: chat / monitor。"""
-    a = cfg.get("agent", {})
-    if purpose == "monitor":
-        return a.get("model_monitor", "glm-4.5-air")
-    return a.get("model_chat", "glm-4.6")
-
-
 def chat(cfg: dict, messages: list, tools: Optional[list] = None,
-         purpose: str = "chat", tool_choice: str = "auto", **kw):
+         tool_choice: str = "auto", **kw):
     """调 GLM chat.completions.create(OpenAI 兼容)。无 key 抛 NoApiKeyError。
 
     返回 response.choices[0].message(含 .content / .tool_calls)。
     """
     client = get_client(cfg)
-    model = model_for(cfg, purpose)
+    model = cfg.get("agent", {}).get("model_chat", "glm-4.6")
     create_kw = dict(model=model, messages=messages, tool_choice=tool_choice)
     if tools:
         create_kw["tools"] = tools

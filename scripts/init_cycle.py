@@ -31,51 +31,27 @@ def parse_args():
     return p.parse_args()
 
 
-def collect_etf(cfg, start, end):
-    from collector.etf_collector import update_all, pool_codes
-    codes = pool_codes(cfg)
-    log.info(f"[ETF] 池 {len(codes)} 只: {codes}")
-    ok, failed = update_all(cfg, codes=codes, end=end)
-    if failed:
-        log.warning(f"[ETF] 失败(代码错/退市/限流): {failed}")
-    return ok, len(codes)
-
-
-def collect_hk(cfg):
-    from collector.hk_collector import update_all
-    ok, failed = update_all(cfg)
-    if failed:
-        log.warning(f"[HK] 失败: {failed}")
-    return ok, ok + len(failed)
-
-
-def collect_alt(cfg):
-    from collector.alt_collector import update_all_alt
-    ok, failed = update_all_alt(cfg)
-    if failed:
-        log.warning(f"[ALT] 失败: {failed}")
-    return ok, ok + len(failed)
-
-
 def main():
     args = parse_args()
     cfg = load_config()
 
-    end = pd.Timestamp.now().strftime("%Y-%m-%d")
-    start = (pd.Timestamp.now() - pd.DateOffset(years=args.years)).strftime("%Y-%m-%d")
+    today = pd.Timestamp.now()
+    end = today.strftime("%Y-%m-%d")
+    start = (today - pd.DateOffset(years=args.years)).strftime("%Y-%m-%d")
     scope = [s.strip() for s in args.only.split(",") if s.strip()]
     log.info(f"=== 周期平台数据初始化 {start} ~ {end}, 范围={scope} ===")
 
-    # ETF 用长历史(行业指数代理有 10-17 年), 覆盖 cfg 的 start_date
+    # --years 只覆盖 ETF 起点，港股和替代数据沿用配置。采集器分别汇总失败项。
     if "etf" in scope:
-        cfg_etf = dict(cfg)
-        cfg_etf["collector"] = dict(cfg["collector"])
-        cfg_etf["collector"]["start_date"] = start
-        collect_etf(cfg_etf, start, end)
+        from collector.etf_collector import update_all as update_etf
+        etf_cfg = {**cfg, "collector": {**cfg["collector"], "start_date": start}}
+        update_etf(etf_cfg, end=end)
     if "hk" in scope:
-        collect_hk(cfg)
+        from collector.hk_collector import update_all as update_hk
+        update_hk(cfg)
     if "alt" in scope:
-        collect_alt(cfg)
+        from collector.alt_collector import update_all_alt
+        update_all_alt(cfg, end=end)
 
     # 汇总: universe_panel 实读一遍, 看实际可用序列 + inception
     log.info("=== 汇总: 实际可用序列(按 inception) ===")

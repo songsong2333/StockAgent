@@ -17,8 +17,6 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python 3.11
-        # qlib 0.9.7 官方支持到 3.10; 3.11 社区验证可行, 3.12 有 pydantic/dataclass 风险。
-        # 若 CI 安装 qlib 失败, 可改为 '3.9' 与本地开发环境一致。
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -28,14 +26,13 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          # requirements.txt 已含 pyinstaller/platformdirs/pywebview, 此处幂等
+          python -m pip install -r requirements.txt
 
       - name: Build with PyInstaller
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: pyinstaller build/stock_agent.spec --noconfirm --windowed
+        run: python -m PyInstaller build/stock_agent.spec --noconfirm
 
       - name: Zip artifact
         shell: pwsh

@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from common import setup_logger, PROJECT_ROOT, load_config
+from common import setup_logger, PROJECT_ROOT
 
 log = setup_logger("strategy.scanner")
 
@@ -201,7 +201,6 @@ def commodity_breakout_score(price: np.ndarray) -> Tuple[float, dict]:
     if f is None:
         return 0.0, {}
     ma60 = np.mean(price[-60:])
-    ma20 = np.mean(price[-20:])
     # 低位: 距250日高越远越好(限0~1)
     low = float(np.clip(-f["pos_high"] / 0.5, 0, 1))   # 距高50%以上=满分
     # 刚突破: 价在MA60之上但未远离, MA20上穿MA60
@@ -257,7 +256,6 @@ def score_sector(feat: dict, tmpl_mean: dict, tmpl_std: dict) -> dict:
 
 def scan(cfg: dict, top_n: int = 12) -> pd.DataFrame:
     """主扫描。返回板块排名 DataFrame。"""
-    import akshare as ak
     log.info("=== 1) 构建龙头启动模板 ===")
     tmpl_mean, tmpl_std = build_leader_template(cfg)
     for k in FEATURES:
@@ -313,7 +311,7 @@ def scan(cfg: dict, top_n: int = 12) -> pd.DataFrame:
     return res.head(top_n)
 
 
-def to_markdown(res: pd.DataFrame, tmpl_mean: dict = None) -> str:
+def to_markdown(res: pd.DataFrame) -> str:
     lines = ["# 🔍 低位待爆发板块扫描结果\n"]
     lines.append("融合打分 = 0.3×模板相似 + 0.3×低位度 + 0.2×启动苗头 + 0.2×涨价催化\n")
     lines.append("| 排名 | 板块 | 总分 | 模板相似 | 低位度 | 启动苗头 | 涨价催化 | 距250日高 | 区间位置 | MA拐头 | 20日动量 |")
@@ -326,9 +324,3 @@ def to_markdown(res: pd.DataFrame, tmpl_mean: dict = None) -> str:
                  "启动苗头=均线拐头+盘整收缩+温和放量; 涨价催化=关联大宗品(铜锡镍铝)突破。")
     lines.append("\n**策略含义**: 优选 总分高 + 低位度高 + 涨价催化高 的板块 = 低位+涨价驱动+即将启动。")
     return "\n".join(lines)
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    res = scan(cfg)
-    print(res.to_string(index=False))

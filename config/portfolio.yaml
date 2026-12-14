@@ -1,0 +1,45 @@
+# 组合研究，参数均为可修改的回测假设。独立于现有推送和账本。
+directory: data/cache/portfolio
+data_start: "2017-01-01"
+start: "2020-01-02"
+target_cagr: 0.10
+max_drawdown: 0.15
+capital: 1000000
+benchmark: "510300"
+# 模拟单边费用，股票卖出另加税。费率与本金并非用户账户设置。
+costs: {commission: 0.00025, minimum: 5, slippage: 0.001, sell_tax: 0.0005, lot: 100}
+# 日线无法重建封板队列。以下为接近涨跌停时延后模拟成交的开盘跳空假设。
+etf_open_limits: {"159915": 0.195, "159941": 0.095, "516160": 0.095, "518880": 0.095,
+                  "510300": 0.095, "515180": 0.095, "512890": 0.095}
+value:
+  watchlist: config/watchlist.yaml
+  leaders: config/sector_leaders.yaml
+  sectors: [白酒, 食品, 家电, 煤炭, 石油, 电力, 运营商]
+  dividend: {"515180": 中证红利, "512890": 红利低波}
+  stock_fraction: 0.5
+  slots: 5
+  min_roe: 0.10
+  max_pe: 22
+  max_pb: 4
+  min_cash_ratio: 0.80
+  report_years: 3
+  max_period_days: 870
+  max_publication_days: 460
+swing:
+  etfs: {"159915": 创业板, "516160": 新能源, "159941": 纳指, "518880": 黄金}
+  ma_gate: 60
+  donchian: 20
+  er_min: 0.30
+  atr_mult: 4
+  max_weight: 0.50
+iteration:
+  train_years: 3
+  min_oos_years: 3
+  min_improvement: 0.01
+  baseline: 基准配置
+  # 每年首个交易日收盘复核一次，只在预先声明的配置之间切换；余量留现金。
+  profiles:
+    基准配置: {value: 0.60, swing: 0.40}
+    降低敞口: {value: 0.45, swing: 0.30}
+    侧重价值: {value: 0.75, swing: 0.25}
+    侧重波段: {value: 0.40, swing: 0.60}

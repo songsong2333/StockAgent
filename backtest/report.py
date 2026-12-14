@@ -1,4 +1,4 @@
-"""回测报告: 指标格式化 + markdown 输出。"""
+"""生成回测报告与净值文件。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,17 +9,6 @@ import pandas as pd
 from common import setup_logger, ensure_dir
 
 log = setup_logger("backtest.report")
-
-
-def format_metrics(metrics: dict) -> dict:
-    """把 qlib 指标转为易读字典。"""
-    out = {}
-    for k, v in metrics.items():
-        if isinstance(v, (int, float)):
-            out[k] = round(float(v), 4)
-        else:
-            out[k] = v
-    return out
 
 
 def _period_summary(report: Optional[pd.DataFrame]) -> Optional[dict]:

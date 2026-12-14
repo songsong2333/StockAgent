@@ -24,7 +24,7 @@ from typing import Dict, List
 import akshare as ak
 import pandas as pd
 
-from common import load_config, setup_logger, to_qlib_code, PROJECT_ROOT
+from common import load_config, setup_logger, PROJECT_ROOT
 from collector.aux_collector import latest_closed_trade_date
 
 log = setup_logger("live.intraday")
@@ -35,7 +35,7 @@ LOCK_ZT = 9.7               # 封板 %
 BREAKDOWN = 7.0             # 曾封板回落到此 = 炸板
 
 
-def _watch_codes(cfg: dict) -> List[str]:
+def _watch_codes() -> List[str]:
     """监控池: watchlist 龙头代码(6位)。"""
     import yaml
     with open(PROJECT_ROOT / "config" / "watchlist.yaml", "r", encoding="utf-8") as f:
@@ -140,7 +140,7 @@ def run_once(cfg: dict, codes: List[str], state: dict, log_fh, force: bool = Fal
 
 
 def run_foreground(cfg: dict, interval: int = 60, test: bool = False):
-    codes = _watch_codes(cfg)
+    codes = _watch_codes()
     log.info(f"盘中预警启动, 监控 {len(codes)} 只, 间隔 {interval}s" + (" (测试模式)" if test else ""))
     ALERT_LOG.parent.mkdir(parents=True, exist_ok=True)
     state = {}

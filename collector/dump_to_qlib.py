@@ -9,6 +9,7 @@ qlib 0.9.7 已移除官方 dump_bin 脚本, 此处按其 FileFeatureStorage 的�
 """
 from __future__ import annotations
 
+from functools import reduce
 from pathlib import Path
 from typing import List, Optional
 
@@ -17,14 +18,9 @@ import pandas as pd
 from tqdm import tqdm
 
 from common import setup_logger, ensure_dir, load_config, resolve_data_path
+from collector.daily_bars import BAR_FIELDS as QLIB_FIELDS
 
 log = setup_logger("collector.dump")
-
-QLIB_FIELDS = ["open", "high", "low", "close", "volume", "amount", "turnover"]
-
-
-def _abs_path(cfg, key: str) -> Path:
-    return resolve_data_path(cfg["qlib"]["provider_uri"]).resolve()
 
 
 def load_all_raw(cfg: dict, codes: Optional[List[str]] = None) -> dict:
@@ -36,39 +32,34 @@ def load_all_raw(cfg: dict, codes: Optional[List[str]] = None) -> dict:
         files = [f for f in files if f.stem.upper() in wanted]
 
     data = {}
-    cc = cfg["collector"]
-    min_bars = cc.get("exclude_new_days", 0)
+    min_bars = cfg["collector"].get("exclude_new_days", 0)
     for f in tqdm(files, desc="读取原始数据"):
         try:
             df = pd.read_parquet(f)
         except Exception as e:
             log.warning(f"读取 {f.name} 失败: {e}")
             continue
-        if df.empty:
-            continue
-        if min_bars and len(df) < min_bars:
+        if df.empty or (min_bars and len(df) < min_bars):
             continue
         df = df[["date"] + [c for c in QLIB_FIELDS if c in df.columns]].copy()
         df["date"] = pd.to_datetime(df["date"]).dt.normalize()
         df = df.drop_duplicates("date").set_index("date").sort_index()
         # 数值化
-        for c in QLIB_FIELDS:
-            if c in df.columns:
-                df[c] = pd.to_numeric(df[c], errors="coerce")
+        for c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
         data[f.stem] = df
     return data
 
 
 def dump(cfg: dict, codes: Optional[List[str]] = None) -> Path:
     """转换原始数据为 qlib bin 格式。返回 qlib_dir。"""
-    qlib_dir = ensure_dir(_abs_path(cfg, "qlib"))
+    qlib_dir = ensure_dir(resolve_data_path(cfg["qlib"]["provider_uri"]).resolve())
     data = load_all_raw(cfg, codes)
     if not data:
         raise ValueError("无可 dump 的数据, 请先运行采集")
 
-    # 1. 全局日历 = 所有股票日期的并集
-    all_dates = sorted(set().union(*[set(d.index) for d in data.values()]))
-    cal_arr = pd.DatetimeIndex(all_dates)
+    # 1. 各标的索引均已排序去重，逐个合并，避免为每只股票再建一份日期集合。
+    cal_arr = reduce(pd.DatetimeIndex.union, (df.index for df in data.values()))
     cal_dir = ensure_dir(qlib_dir / "calendars")
     np.savetxt(cal_dir / "day.txt", cal_arr.strftime("%Y-%m-%d").to_numpy(), fmt="%s")
     log.info(f"日历 {len(cal_arr)} 天: {cal_arr[0].date()} ~ {cal_arr[-1].date()}")
@@ -88,7 +79,6 @@ def dump(cfg: dict, codes: Optional[List[str]] = None) -> Path:
 
     # 3. features/<symbol_lower>/<field>.day.bin
     feat_dir = ensure_dir(qlib_dir / "features")
-    fields_present = [f for f in QLIB_FIELDS if any(f in df.columns for df in data.values())]
 
     for symbol, df in tqdm(data.items(), desc="写 bin"):
         sym_dir = ensure_dir(feat_dir / symbol.lower())
@@ -98,12 +88,11 @@ def dump(cfg: dict, codes: Optional[List[str]] = None) -> Path:
         # 对齐到该范围内的每个日历日(停牌填NaN)
         sub_cal = cal_arr[s_idx:e_idx + 1]
         reindexed = df.reindex(sub_cal)
-        for field in fields_present:
-            if field not in reindexed.columns:
-                continue
-            values = reindexed[field].to_numpy(dtype="<f4")
-            arr = np.hstack([np.array([s_idx], dtype="<f4"), values])
-            arr.astype("<f4").tofile(sym_dir / f"{field}.day.bin")
+        arr = np.empty(len(sub_cal) + 1, dtype="<f4")
+        arr[0] = s_idx
+        for field in reindexed.columns:
+            arr[1:] = reindexed[field].to_numpy(dtype="<f4", na_value=np.nan)
+            arr.tofile(sym_dir / f"{field}.day.bin")
 
     log.info(f"dump 完成 -> {qlib_dir}")
     return qlib_dir

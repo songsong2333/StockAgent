@@ -6,7 +6,7 @@
   2) window_distribution: 跨年统计窗口起止/持续/幅度分布 → 直接刻画"漂移"
   3) anchor_event_study: 把各年对齐到外部锚点(ENSO跨阈/气温破X度), 看行情是否
      系统性地在锚点后启动 → 检验"夏季温度何时上来决定行情何时启动"
-  4) seasonality_stats / matrix: 保留固定月分桶作粗览(带 N + bootstrap CI, 诚实)
+  4) seasonality_stats: 保留固定月分桶作粗览(带 N + bootstrap CI, 诚实)
 
 统计诚实: 每个输出带样本量 N + bootstrap 置信区间; 窗口方法交叉验证, 不一致标注;
 多重检验警告(N年×12月为事后筛选, 单看最高月会高估)。
@@ -17,11 +17,6 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-
-from common import setup_logger, load_config
-
-log = setup_logger("strategy.seasonality")
-
 
 # ============== 通用工具 ==============
 def _monthly_returns(level: pd.Series) -> pd.Series:
@@ -60,8 +55,7 @@ def _summary_row(values) -> dict:
 
 
 # ============== 固定日历月分桶(粗览, 带诚实区间) ==============
-def seasonality_stats(level: pd.Series, min_n: int = 5,
-                      iters: int = 1000, ci: float = 0.95) -> pd.DataFrame:
+def seasonality_stats(level: pd.Series, min_n: int = 5) -> pd.DataFrame:
     """每只标的每个日历月(1-12)的收益分布统计。
 
     返回 DataFrame(index=月份1-12, 列: n/mean/median/std/hit_rate/ci_lo/ci_hi/min/max)。
@@ -86,31 +80,6 @@ def seasonality_stats(level: pd.Series, min_n: int = 5,
     out.attrs["warning"] = (f"12月×N标的为事后筛选; 单看最高月收益会高估(多重检验)。"
                             f"请关注 hit_rate 高且 CI 不跨 0 的月份。共 {r.index.year.nunique()} 年样本。")
     return out
-
-
-def seasonality_matrix(panel: pd.DataFrame, min_n: int = 5) -> tuple:
-    """多标的 × 月份 的均值矩阵 + 胜率矩阵(供 heatmap)。
-
-    返回 (mean_matrix, hit_matrix, n_matrix), 行=id, 列=月份1-12。
-    n<min_n 的格子置 NaN(标灰)。
-    """
-    means, hits, ns = {}, {}, {}
-    for sid in panel.columns:
-        st = seasonality_stats(panel[sid], min_n=min_n)
-        if st.empty:
-            continue
-        means[sid] = st["mean"]
-        hits[sid] = st["hit_rate"]
-        ns[sid] = st["n"]
-    if not means:
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-    M = pd.DataFrame(means).T
-    H = pd.DataFrame(hits).T
-    N = pd.DataFrame(ns).T
-    # 样本不足的格子置 NaN(不参与"最强月"排序/着色)
-    M = M.where(N >= min_n)
-    H = H.where(N >= min_n)
-    return M, H, N
 
 
 # ============== 事件窗口检测(核心: 捕捉漂移) ==============
@@ -188,7 +157,7 @@ def detect_windows(level: pd.Series, method: str = "peak",
 
 
 def window_distribution(level: pd.Series, method: str = "peak",
-                        cross_validate: bool = True, min_n: int = 5) -> dict:
+                        cross_validate: bool = True) -> dict:
     """跨年统计窗口分布(刻画"漂移")。
 
     返回 {start: {mean,median,std,min,max}, end:..., duration:..., magnitude: {...,ci},
@@ -233,7 +202,7 @@ def anchor_event_study(target_level: pd.Series, anchor_level: pd.Series,
     ar = ar.reindex(tr.index).ffill()        # 对齐到 target 月份
     # 逐年找锚点事件月
     event_dates = []
-    for year, grp in ar.groupby(ar.index.year):
+    for _, grp in ar.groupby(ar.index.year):
         if direction == "above":
             hit = grp[grp >= threshold]
         else:
@@ -276,23 +245,6 @@ def anchor_event_study(target_level: pd.Series, anchor_level: pd.Series,
 
 
 # ============== Markdown 输出 ==============
-def stats_to_markdown(stats: pd.DataFrame, name: str = "") -> str:
-    if stats is None or stats.empty:
-        return f"### {name} 季节性: 无数据\n"
-    L = [f"### 📅 {name} 月度季节性(固定分桶, 粗览)\n"]
-    warn = stats.attrs.get("warning", "")
-    if warn:
-        L.append(f"> ⚠️ {warn}\n")
-    L.append("| 月份 | N | 均值收益 | 中位 | 胜率 | 95%CI | 样本足 |")
-    L.append("|---|---|---|---|---|---|---|")
-    for m, r in stats.iterrows():
-        flag = "✅" if r["sufficient"] else "⚠️不足"
-        ci = f"[{r['ci_lo']:+.1%},{r['ci_hi']:+.1%}]" if pd.notna(r["ci_lo"]) else "—"
-        L.append(f"| {m} | {r['n']} | {r['mean']:+.1%} | {r['median']:+.1%} | "
-                 f"{r['hit_rate']:.0%} | {ci} | {flag} |")
-    return "\n".join(L)
-
-
 def window_to_markdown(dist: dict, name: str = "") -> str:
     if not dist or dist.get("n_years", 0) == 0:
         return f"### {name} 事件窗口: {dist.get('warning', '无')}\n"
@@ -314,22 +266,12 @@ def seasonality_signal(cfg: dict, code: str, method: Optional[str] = None) -> di
     cross = cc.get("window", {}).get("cross_validate", True)
     min_n = cc.get("min_n", 5)
     from collector.store import universe_panel
-    panel, names, meta = universe_panel(cfg)
+    panel, names, _ = universe_panel(cfg)
     if code not in panel.columns:
         return {"code": code, "error": f"{code} 不在已加载序列中(未采集?)"}
     level = panel[code]
     return {
         "code": code, "name": names.get(code, code), "method": method,
         "stats": seasonality_stats(level, min_n=min_n),
-        "distribution": window_distribution(level, method=method, cross_validate=cross, min_n=min_n),
+        "distribution": window_distribution(level, method=method, cross_validate=cross),
     }
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    sig = seasonality_signal(cfg, "159611")   # 电力ETF
-    if "error" in sig:
-        print(sig["error"], "(先跑 init_cycle.py)")
-    else:
-        print(stats_to_markdown(sig["stats"], sig["name"]))
-        print("\n" + window_to_markdown(sig["distribution"], sig["name"]))

@@ -22,21 +22,15 @@ from typing import Optional
 
 import yaml
 
-from common import setup_logger, load_config, PROJECT_ROOT
+from common import setup_logger, load_config, resolve_data_path
 
 log = setup_logger("agent.knowledge")
 
 _STATUSES = ("tentative", "confirmed", "refuted")
 
 
-def _kb_dir(cfg: dict) -> Path:
-    d = cfg.get("agent", {}).get("knowledge_dir", "data/knowledge")
-    p = Path(d)
-    return p if p.is_absolute() else PROJECT_ROOT / p
-
-
 def _laws_path(cfg: dict) -> Path:
-    return _kb_dir(cfg) / "laws.yaml"
+    return resolve_data_path(cfg.get("agent", {}).get("knowledge_dir", "data/knowledge")) / "laws.yaml"
 
 
 def _today() -> str:

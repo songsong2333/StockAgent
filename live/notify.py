@@ -1,11 +1,9 @@
 """通知: 企业微信/钉钉 webhook + 邮件(SMTP)。"""
 from __future__ import annotations
 
-import json
 import smtplib
 from email.mime.text import MIMEText
 from email.utils import formataddr
-from typing import Optional
 
 import requests
 

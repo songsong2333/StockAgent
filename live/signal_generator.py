@@ -1,17 +1,11 @@
-"""信号生成: 用最新数据跑模型打分 -> 目标持仓。
-
-两种模式:
-  - 训练并预测: 用 train_and_predict, 取 test 段最后一日打分
-  - 加载已训练模型预测最新: 推荐日常用, 避免每日重训
-"""
+"""使用最新可用日期的模型打分生成目标持仓。"""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Tuple
 
 import pandas as pd
 
-from common import load_config, setup_logger, to_raw_code
+from common import setup_logger, to_raw_code
 from backtest.qlib_runner import train_and_predict, latest_qlib_date
 from factor.handler import build_live_dataset_config
 
@@ -31,7 +25,7 @@ def generate_target_portfolio(cfg: dict, topk: int = None, weight_scheme: str = 
     # as_of = 已 dump 数据的最新日; 采集更新后, 信号自动前移。
     as_of = latest_qlib_date(cfg)
     log.info(f"实盘推理 as_of={as_of.date()} (qlib 最新数据日)")
-    _, model, pred = train_and_predict(
+    _, _, pred = train_and_predict(
         cfg, dataset_config=build_live_dataset_config(cfg, as_of))
 
     # pred 可能是 Series 或 DataFrame, 统一成带 score 列的 Series (MultiIndex: datetime, instrument)

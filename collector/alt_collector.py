@@ -18,9 +18,9 @@ from typing import Optional
 
 import akshare as ak
 import pandas as pd
-import yaml
 
-from common import setup_logger, ensure_dir, load_config, PROJECT_ROOT
+from common import setup_logger, ensure_dir, load_config, resolve_data_path
+from collector.store import load_alt_registry
 
 log = setup_logger("collector.alt")
 
@@ -132,10 +132,6 @@ def fetch_alt(item: dict) -> pd.DataFrame:
 
 
 # ============== 落盘 / 批量 ==============
-def _store_path(store_dir: Path, sid: str) -> Path:
-    return store_dir / f"{sid}.parquet"
-
-
 def update_one_alt(item: dict, store_dir: Path, start: str, end: str,
                   retries: int = 3, sleep: float = 0.5) -> bool:
     """采集单条替代序列, 裁剪到 [start, end], 存 data/store/<id>.parquet。"""
@@ -154,23 +150,14 @@ def update_one_alt(item: dict, store_dir: Path, start: str, end: str,
     if df.empty:
         return False
     ensure_dir(store_dir)
-    df.to_parquet(_store_path(store_dir, sid), index=False)
+    df.to_parquet(store_dir / f"{sid}.parquet", index=False)
     return True
-
-
-def load_alt_registry(cfg: dict) -> dict:
-    p = Path(cfg.get("cycle", {}).get("alt_file", "config/alt_sources.yaml"))
-    p = p if p.is_absolute() else PROJECT_ROOT / p
-    if not p.exists():
-        return {}
-    return yaml.safe_load(open(p, encoding="utf-8")) or {}
 
 
 def update_all_alt(cfg: dict, end: Optional[str] = None,
                    categories: Optional[list] = None) -> tuple:
     """批量更新所有替代序列(macro/energy/commodity/climate)。返回 (成功数, 失败id)。"""
-    store_dir = cfg["paths"].get("store_dir", "data/store")
-    store_dir = store_dir if Path(store_dir).is_absolute() else PROJECT_ROOT / store_dir
+    store_dir = resolve_data_path(cfg["paths"].get("store_dir", "data/store"))
     start = cfg["collector"]["start_date"]
     end = end or pd.Timestamp.now().strftime("%Y-%m-%d")
     sleep = cfg["collector"].get("request_sleep", 0.8)

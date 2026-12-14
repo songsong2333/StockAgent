@@ -14,9 +14,9 @@ from typing import List, Optional, Tuple, Union
 
 import akshare as ak
 import pandas as pd
-import yaml
 
-from common import setup_logger, ensure_dir, load_config, PROJECT_ROOT
+from common import setup_logger, ensure_dir, resolve_data_path
+from collector.store import load_alt_registry
 
 log = setup_logger("collector.hk")
 
@@ -25,10 +25,6 @@ _STD_COLS = ["date", "open", "high", "low", "close", "volume", "amount"]
 # 东财中文列 → 英文(与 etf_collector 一致)
 _EM_COL_MAP = {"日期": "date", "开盘": "open", "收盘": "close", "最高": "high",
                "最低": "low", "成交量": "volume", "成交额": "amount"}
-
-
-def _hk_path(hk_dir: Union[str, Path], code: str) -> Path:
-    return Path(hk_dir) / f"{code}.parquet"
 
 
 def _normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -75,17 +71,17 @@ def fetch_hk(code: str, adjust: str = "qfq", max_retries: int = 3,
     return pd.DataFrame()
 
 
-def update_one(code: str, hk_dir: Union[str, Path], start: str, end: str,
+def update_one(code: str, hk_dir: Union[str, Path], start: str,
                adjust: str = "qfq", max_retries: int = 3, sleep: float = 0.5) -> bool:
     """增量更新单只港股(新浪返全量 → 合并去重 → 裁剪到 >=start)。"""
     code = str(code).strip()
-    path = _hk_path(hk_dir, code)
+    path = Path(hk_dir) / f"{code}.parquet"
     old = pd.DataFrame()
     if path.exists():
         try:
             old = pd.read_parquet(path)
-        except Exception:
-            old = pd.DataFrame()
+        except Exception as exc:
+            log.warning(f"读取 {path.name} 失败: {exc}")
 
     new = fetch_hk(code, adjust=adjust, max_retries=max_retries, sleep=sleep)
     if new.empty and old.empty:
@@ -102,21 +98,14 @@ def update_one(code: str, hk_dir: Union[str, Path], start: str, end: str,
 
 def _hk_codes(cfg: dict) -> List[str]:
     """从 config/alt_sources.yaml 的 hk 组取代码清单。"""
-    p = Path(cfg.get("cycle", {}).get("alt_file", "config/alt_sources.yaml"))
-    p = p if p.is_absolute() else PROJECT_ROOT / p
-    if not p.exists():
-        return []
-    reg = yaml.safe_load(open(p, encoding="utf-8")) or {}
-    return [str(it["id"]).strip() for it in reg.get("hk", []) or [] if it.get("id")]
+    items = load_alt_registry(cfg).get("hk") or []
+    return [str(item["id"]).strip() for item in items if item.get("id")]
 
 
-def update_all(cfg: dict, codes: Optional[List[str]] = None,
-               end: Optional[str] = None) -> Tuple[int, List[str]]:
+def update_all(cfg: dict, codes: Optional[List[str]] = None) -> Tuple[int, List[str]]:
     """批量增量更新港股。返回 (成功数, 失败代码)。"""
-    hk_dir = cfg["paths"].get("hk_dir", "data/hk")
-    hk_dir = hk_dir if Path(hk_dir).is_absolute() else PROJECT_ROOT / hk_dir
+    hk_dir = resolve_data_path(cfg["paths"].get("hk_dir", "data/hk"))
     start = cfg["collector"]["start_date"]
-    end = end or pd.Timestamp.now().strftime("%Y-%m-%d")
     adjust = cfg["collector"].get("adjust", "qfq")
     sleep = cfg["collector"].get("request_sleep", 0.8)
     retries = cfg["collector"].get("max_retries", 3)
@@ -125,7 +114,7 @@ def update_all(cfg: dict, codes: Optional[List[str]] = None,
     ok, failed = 0, []
     for code in codes:
         try:
-            if update_one(code, hk_dir, start, end, adjust, retries, sleep):
+            if update_one(code, hk_dir, start, adjust, retries, sleep):
                 ok += 1
             else:
                 failed.append(code)
@@ -135,9 +124,3 @@ def update_all(cfg: dict, codes: Optional[List[str]] = None,
         time.sleep(sleep)
     log.info(f"港股采集完成: {ok}/{len(codes)} 成功, 失败 {failed}")
     return ok, failed
-
-
-if __name__ == "__main__":
-    cfg = load_config()
-    df = fetch_hk("09988")
-    print(df.tail() if not df.empty else "空")

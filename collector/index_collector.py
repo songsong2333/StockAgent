@@ -6,13 +6,14 @@ akshare: ak.stock_zh_index_daily(symbol="sh000300")
 """
 from __future__ import annotations
 
-from pathlib import Path
+import time
 from typing import List
 
 import akshare as ak
 import pandas as pd
 
-from common import setup_logger, ensure_dir
+from common import setup_logger, resolve_data_path
+from collector.daily_bars import update_bars
 
 log = setup_logger("collector.index")
 
@@ -34,45 +35,26 @@ def fetch_index(qlib_code: str, start: str, end: str, max_retries: int = 3, slee
             df = ak.stock_zh_index_daily(symbol=symbol)
             if df is None or df.empty:
                 return pd.DataFrame()
-            df = df.rename(columns={"date": "date", "open": "open", "high": "high",
-                                    "low": "low", "close": "close",
-                                    "volume": "volume", "amount": "amount"})
+            df = df.copy()
             df["date"] = pd.to_datetime(df["date"])
             df = df[(df["date"] >= start) & (df["date"] <= end)]
             for c in ("open", "high", "low", "close", "volume", "amount"):
                 if c in df.columns:
                     df[c] = pd.to_numeric(df[c], errors="coerce")
             df = df.sort_values("date").drop_duplicates("date").reset_index(drop=True)
-            import time
             time.sleep(sleep)
             return df
         except Exception as e:
             log.warning(f"{qlib_code} 第{attempt}次失败: {e}")
-            import time
             time.sleep(sleep * 2)
     return pd.DataFrame()
 
 
 def update_index(qlib_code: str, raw_dir: str, start: str, end: str, max_retries: int = 3, sleep: float = 0.3) -> bool:
     """增量更新指数 (与股票增量逻辑一致)。"""
-    path = Path(raw_dir) / f"{qlib_code}.parquet"
-    if path.exists():
-        old = pd.read_parquet(path)
-        last = old["date"].max().strftime("%Y-%m-%d")
-        if last >= end:
-            return True
-        fetch_start = (pd.Timestamp(last) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    else:
-        old = pd.DataFrame()
-        fetch_start = start
-    new = fetch_index(qlib_code, fetch_start, end, max_retries, sleep)
-    combined = pd.concat([old, new], ignore_index=True) if not new.empty else old
-    if combined.empty:
-        return False
-    combined = combined.sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    ensure_dir(raw_dir)
-    combined.to_parquet(path, index=False)
-    return True
+    path = resolve_data_path(raw_dir) / f"{qlib_code}.parquet"
+    return update_bars(path, start, end, lambda since: fetch_index(
+        qlib_code, since, end, max_retries, sleep), strict_cache=True)
 
 
 def update_benchmark_indices(raw_dir: str, start: str, end: str,

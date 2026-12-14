@@ -1,0 +1,67 @@
+{
+  "asof": "2026-10-12 10:35",
+  "mode": "premarket",
+  "ledger_status": {
+    "status": "verified",
+    "coverage_through": "2026-10-12 10:00"
+  },
+  "buys": {
+    "orders": []
+  },
+  "dca": {
+    "enabled": true,
+    "total_amount": 750
+  },
+  "lead": {
+    "by_sym": {
+      "NQ": {
+        "price": 30000,
+        "pct": 0.01
+      }
+    },
+    "nq_lead": 0.01
+  },
+  "sells": {
+    "positions": []
+  },
+  "risks": [
+    "请注意溢价收缩风险"
+  ],
+  "notes": [
+    "数据失效测试提示"
+  ],
+  "snapshot": {
+    "factors": {
+      "a": {
+        "score": 0.3,
+        "label": "测试因子"
+      }
+    },
+    "weights": {
+      "a": 1
+    }
+  },
+  "premium_table": [
+    {
+      "code": "513110",
+      "premium": 0.1
+    }
+  ],
+  "trend": [
+    {
+      "code": "513110",
+      "action": "观望"
+    }
+  ],
+  "premarket": {
+    "futures": [
+      {
+        "sym": "NQ",
+        "price": 30000,
+        "pct": 0.01
+      }
+    ],
+    "reference_note": "不据以决策",
+    "reference_premiums": []
+  }
+}

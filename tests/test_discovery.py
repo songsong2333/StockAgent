@@ -1,6 +1,9 @@
 """发现引擎单元测试(合成数据, 确定性)。"""
+import sys
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from strategy.discovery import (
     _pair_lead_lag, lead_lag_matrix, pairwise_corr, cluster_series,
@@ -21,6 +24,8 @@ def _mk(n=120, seed=0):
 def test_corr_pvalue_bounds():
     assert corr_pvalue(0.0, 100) > 0.9
     assert corr_pvalue(0.9, 100) < 0.001
+    assert np.isnan(corr_pvalue(0.5, 2))
+    assert corr_pvalue(-1.0, 2) == 0.0
 
 
 def test_pair_lead_lag_detects_lag():
@@ -45,17 +50,33 @@ def test_cluster_groups_correlated():
     assert abs(order.index("A") - order.index("B")) <= 1
 
 
-def test_pairwise_corr_returns_fdr():
-    df = _mk()
+def test_pairwise_corr_uses_pairwise_samples_for_fdr():
+    df = pd.DataFrame({
+        "A": [1, 2, 3, 4, 5, np.nan],
+        "B": [3, 2, 4, 1, np.nan, np.nan],
+        "C": [1, 2, np.nan, 4, 5, np.nan],
+        "D": [1, 1, 1, 1, 1, np.nan],
+    })
     pw = pairwise_corr(df)
-    assert "q" in pw
-    # 对角线自相关 = 1
-    for c in df.columns:
-        assert abs(pw["corr"].loc[c, c] - 1.0) < 1e-9
-    # q 值在 [0,1]
-    q = pw["q"].stack().dropna()
-    assert q.between(0, 1).all()
-    # 注: A/B 是 lead-lag(滞后2期)关系, 同期相关≈0, 不在此断言
+    assert pw["n"] == 5
+    pd.testing.assert_frame_equal(pw["corr"], df.corr())
+    for matrix in (pw["p"], pw["q"]):
+        pd.testing.assert_frame_equal(matrix, matrix.T)
+        assert np.isnan(np.diag(matrix)).all()
+        assert matrix["D"].isna().all()
+    assert pw["p"].loc["A", "B"] == pytest.approx(0.6)  # 4 个共同样本
+    assert pw["p"].loc["A", "C"] == 0.0
+    bc = corr_pvalue(pw["corr"].loc["B", "C"], 3)
+    assert pw["p"].loc["B", "C"] == pytest.approx(bc)
+    # 3 对有效检验的 p 值排序为 AC、BC、AB，BC 的 BH 系数为 3/2。
+    pytest.importorskip("statsmodels.stats.multitest")
+    assert pw["q"].loc["B", "C"] == pytest.approx(bc * 3 / 2)
+
+
+def test_pairwise_corr_falls_back_without_statsmodels(monkeypatch):
+    monkeypatch.setitem(sys.modules, "statsmodels.stats.multitest", None)
+    pw = pairwise_corr(_mk(), method="spearman")
+    pd.testing.assert_frame_equal(pw["q"], pw["p"])
 
 
 def test_discover_finds_leader():
